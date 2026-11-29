@@ -68,6 +68,8 @@ if you cannot, the macOS CI job covers them. Releases: add
 - **Tests use `MockYubiKey`.** Never require a real YubiKey for a test. The
   app has no demo mode; the mock is for tests only. Use
   `example.com` addresses and made-up names in fixtures.
-- **Extension** stays vanilla JS with no dependencies and no popup.
+- **Extension** stays vanilla JS with no npm dependencies and no popup. The
+  one vendored file is `extension/vendor/autofill.js` (Proton's field
+  detection, MPL-2.0); rebuild it with `extension/vendor/build.sh`, never edit it.
 - Keep changes small and simple. Match the surrounding style (the code is not
   run through `cargo fmt`; do not reformat files you are not changing).

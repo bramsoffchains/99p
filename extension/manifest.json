@@ -38,6 +38,7 @@
         "https://*/*"
       ],
       "js": [
+        "vendor/autofill.js",
         "lib.js",
         "page.js",
         "content.js"

@@ -62,14 +62,14 @@ async function favicon(pageUrl) {
 
 async function inject(tabId, func, args = []) {
   const target = { tabId, frameIds: [0] };
-  await chrome.scripting.executeScript({ target, files: ["lib.js", "page.js"] });
+  await chrome.scripting.executeScript({ target, files: ["vendor/autofill.js", "lib.js", "page.js"] });
   const [res] = await chrome.scripting.executeScript({ target, func, args });
   return res && res.result;
 }
 
 const busy = new Set(); // one request per tab at a time
 
-// force: undefined, "signup" (field menu: generate) or "save" (save typed login).
+// force: undefined, "signup" (field menu: generate), "save" (save typed login) or "identity".
 async function startFill(tab, entryId, force) {
   const site = tab && P99.siteFromUrl(tab.url);
   if (!site || busy.has(tab.id)) return;
@@ -177,7 +177,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 || !msg) return;
   if (msg.type === "p99_fill") {
     startFill(sender.tab, P99.isEntryId(msg.entry_id) ? msg.entry_id : undefined,
-      ["signup", "save"].includes(msg.mode) ? msg.mode : undefined);
+      ["signup", "save", "identity"].includes(msg.mode) ? msg.mode : undefined);
   }
   if (msg.type === "p99_has_match") {
     checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [] }));

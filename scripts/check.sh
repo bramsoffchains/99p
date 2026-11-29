@@ -31,6 +31,7 @@ node --test extension/test/*.test.js
 
 if node -e 'require("playwright")' 2>/dev/null; then
   echo "== Extension end-to-end in Chromium"
+  node extension/e2e/detect.js
   node extension/e2e/run.js
 else
   echo "== Skipping extension e2e (npm install playwright to run it)"

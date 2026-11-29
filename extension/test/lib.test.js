@@ -16,33 +16,39 @@ test("siteFromUrl takes host and origin, web pages only", () => {
   }
 });
 
-test("classify: plain login", () => {
-  const c = P99.classify([f("text", { name: "login", value: "alice" }), f("password")]);
-  // No other clues: could be either, so the dropdown offers both.
-  assert.deepStrictEqual(c, { mode: "login", unsure: true, username: 0, usernameValue: "alice", passwords: [1], otp: null });
+const form = (type, ...fields) => ({ type, fields: fields.map(t => { const [type, sub] = t.split("/"); return { type, sub: sub || null }; }) });
+
+test("plan: login fills the username before the first password", () => {
+  const p = P99.plan(form("login", "email", "username", "password"));
+  assert.deepStrictEqual(p, { mode: "login", passwords: [2], otp: null, username: 1, hiddenUsername: null, identity: [{ i: 0, key: "email" }] });
+  // Two-step login: only a hidden username next to the password.
+  assert.strictEqual(P99.plan(form("login", "username-hidden", "password")).hiddenUsername, 0);
 });
 
-test("classify: signup via new-password or two password fields", () => {
-  const a = P99.classify([f("email", { autocomplete: "email" }), f("password", { autocomplete: "new-password" }), f("password", { autocomplete: "new-password" })]);
-  assert.strictEqual(a.mode, "signup");
-  assert.deepStrictEqual(a.passwords, [1, 2]);
-  assert.strictEqual(P99.classify([f("text", { id: "username" }), f("password"), f("password")]).mode, "signup");
-  // Change-password form with current-password is a login-style fill of the first field.
-  const b = P99.classify([f("password", { autocomplete: "current-password" }), f("password")]);
-  assert.strictEqual(b.mode, "login");
-  assert.deepStrictEqual(b.passwords, [0]);
+test("plan: signup fills every password field", () => {
+  const p = P99.plan(form("register", "identity/id:firstname", "email", "new-password", "new-password"));
+  assert.strictEqual(p.mode, "signup");
+  assert.deepStrictEqual(p.passwords, [2, 3]);
+  assert.strictEqual(p.username, 1);
+  assert.deepStrictEqual(p.identity, [{ i: 0, key: "given" }, { i: 1, key: "email" }]);
+  // New password fields outside a recognised form are a signup too.
+  assert.strictEqual(P99.plan(form("noop", "email", "new-password")).mode, "signup");
 });
 
-test("classify: TOTP page", () => {
-  const c = P99.classify([f("text", { autocomplete: "one-time-code" })]);
-  assert.strictEqual(c.mode, "totp");
-  assert.strictEqual(c.otp, 0);
-  assert.strictEqual(P99.classify([f("tel", { name: "otp" })]).mode, "totp");
+test("plan: change password fills only the current password", () => {
+  const p = P99.plan(form("password-change", "password", "new-password", "new-password"));
+  assert.deepStrictEqual([p.mode, p.passwords], ["change", [0]]);
 });
 
-test("classify ignores hidden fields", () => {
-  const c = P99.classify([f("text", { name: "user", visible: false }), f("password", { visible: false }), f("text", { name: "q" })]);
-  assert.deepStrictEqual(c, { mode: "login", unsure: false, username: null, usernameValue: null, passwords: [], otp: null });
+test("plan: codes, identities and nothing", () => {
+  assert.deepStrictEqual([P99.plan(form("noop", "otp")).mode, P99.plan(form("noop", "otp")).otp], ["totp", 0]);
+  const id = P99.plan(form("noop", "identity/id:fullname", "email", "identity/id:zipcode", "identity/id:org"));
+  assert.strictEqual(id.mode, "identity");
+  assert.strictEqual(id.username, null);
+  assert.deepStrictEqual(id.identity.map(x => x.key), ["name", "email", "postcode"]);
+  assert.strictEqual(P99.plan(form("noop", "email")).mode, null);
+  assert.strictEqual(P99.plan(form("recovery", "email")).mode, null);
+  assert.strictEqual(P99.plan(form("recovery", "email")).username, null);
 });
 
 test("fillRequest and acceptFill", () => {
@@ -87,7 +93,7 @@ test("has_match: request carries only the host; reply must answer it", () => {
   assert.strictEqual(P99.acceptHasMatch(null, "m1").ok, false);
 });
 
-test("identityKey: autocomplete first, then name/id/placeholder hints", () => {
+test("identityKey (fallback for fields Proton leaves untyped): autocomplete, then hints", () => {
   assert.strictEqual(P99.identityKey(f("text", { autocomplete: "shipping given-name" })), "given");
   assert.strictEqual(P99.identityKey(f("text", { autocomplete: "section-a billing address-level2" })), "city");
   assert.strictEqual(P99.identityKey(f("text", { name: "billing_zip" })), "postcode");
@@ -100,15 +106,6 @@ test("identityKey: autocomplete first, then name/id/placeholder hints", () => {
   assert.strictEqual(P99.identityKey(f("text", { name: "q" })), null);
 });
 
-test("isIdentityPage: identity forms only, never login or code pages", () => {
-  const checkout = [f("text", { autocomplete: "name" }), f("email"), f("text", { name: "city" })];
-  assert.ok(P99.isIdentityPage(checkout));
-  assert.ok(!P99.isIdentityPage([f("email"), f("password")]));
-  assert.ok(!P99.isIdentityPage([f("text", { autocomplete: "one-time-code" }), f("email"), f("tel")]));
-  assert.ok(!P99.isIdentityPage([f("email")]));
-  assert.ok(!P99.isIdentityPage([f("email", { visible: false }), f("tel")]));
-});
-
 test("identityValue: names and address lines", () => {
   const id = { first_name: "Ada", last_name: "Lovelace", street: "1 Analytical Way\nFlat 2", country: "GB" };
   assert.strictEqual(P99.identityValue(id, "name"), "Ada Lovelace");
@@ -116,36 +113,6 @@ test("identityValue: names and address lines", () => {
   assert.strictEqual(P99.identityValue(id, "line2"), "Flat 2");
   assert.strictEqual(P99.identityValue(id, "street"), "1 Analytical Way, Flat 2");
   assert.strictEqual(P99.identityValue(id, "tel"), null);
-});
-
-// Realistic pages: fields plus the clues page.js collects around the form.
-const PAGES = {
-  githubLogin: [[f("text", { name: "login", autocomplete: "username" }), f("password", { autocomplete: "current-password" })],
-    { buttons: "Sign in", headings: "Sign in to GitHub", path: "/login", hints: ["login login_field username  Username or email address"] }],
-  plainLogin: [[f("email", { name: "email" }), f("password", { name: "password" })],
-    { buttons: "Log in Forgot password?", headings: "Welcome back", path: "/account", hints: ["email"] }],
-  oneFieldSignup: [[f("email", { name: "email" }), f("password", { name: "password" })],
-    { buttons: "Create account", headings: "Get started", path: "/signup", hints: ["email"] }],
-  namesAndTerms: [[f("text", { name: "first_name" }), f("text", { name: "last_name" }), f("email", { name: "email" }), f("password", { name: "pw" })],
-    { buttons: "Continue", headings: "Create your account", path: "/", hints: ["first_name", "last_name", "email", "terms  I agree to the Terms"] }],
-  frenchSignup: [[f("email", { name: "mail" }), f("password", { name: "mdp" })],
-    { buttons: "Créer mon compte", headings: "Inscription", path: "/inscription", hints: ["mail"] }],
-  ambiguous: [[f("email", { name: "email" }), f("password", { name: "password" })],
-    { buttons: "Continue", headings: "Acme", path: "/", hints: ["email"] }],
-};
-
-test("classify: realistic login and signup pages", () => {
-  const got = Object.fromEntries(Object.entries(PAGES).map(([k, [fields, ctx]]) => {
-    const c = P99.classify(fields, ctx);
-    return [k, c.mode === "signup" ? "signup" : c.unsure ? "unsure" : "login"];
-  }));
-  assert.deepStrictEqual(got, {
-    githubLogin: "login", plainLogin: "login", oneFieldSignup: "signup", namesAndTerms: "signup",
-    frenchSignup: "signup", ambiguous: "unsure",
-  });
-  // Signup fills the one password field and keeps the email as the username.
-  const c = P99.classify(...PAGES.oneFieldSignup);
-  assert.deepStrictEqual([c.username, c.passwords], [0, [1]]);
 });
 
 test("fillRequest sends a typed password only for signup (Save new login)", () => {

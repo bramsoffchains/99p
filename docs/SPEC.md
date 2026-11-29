@@ -573,7 +573,8 @@ Extension to app:
     saves to the card **before** replying with `fill`. Regenerating updates the
     same entry id.
   - `identity` is sent for forms with two or more name, email, phone or address
-    fields and no password or code field. The app lists Identity entries and
+    fields and no password or code field, or when the user picks "Fill
+    identity" in an identity field's dropdown. The app lists Identity entries and
     replies `{"type":"fill",…,"identity":{"first_name","last_name","email","phone","street","city","postcode","region","country"}}`
     (present keys only). The page fills empty fields by `autocomplete` token,
     then by name/id/placeholder/label hints.
@@ -593,11 +594,15 @@ Extension to app:
   to the app); Create Login then uses it instead of a generated one.
 - A new login's default name is the site's main domain without the TLD,
   capitalised: `github.com` → "Github", `app.example.co.uk` → "Example".
-- Signup or login: the extension scores the page (new-password or
-  current-password autocomplete, number of password fields, button and
-  heading words like "Sign up"/"Create account" vs "Log in"/"Sign in", the URL
-  path, and name, birthday or terms fields). When the score is in between, the
-  dropdown offers both the saved logins and "Generate a strong password".
+- Field detection uses Proton Pass's engine (`extension/vendor/`, MPL-2.0,
+  a Fathom ruleset with trained models). It types each form as login,
+  register, password change, recovery or none, and each field as username,
+  email, password, new password, one-time code or identity field; fields
+  outside a `<form>` are grouped first. Register forms (or new-password
+  fields) send `signup` and fill every password field; login and
+  password-change forms send `login` and fill only the current password; a
+  code field sends `totp`. A visible password field the engine misses gets a
+  `login` fill.
 - The bridge answers `{"type":"error","code":"app_unavailable"|"app_untrusted"}`
   (no `req_id`) if it cannot reach or trust the app.
 - The extension fills only into the top frame, and only if its origin still

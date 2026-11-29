@@ -18,8 +18,10 @@ const PAGES = {
   "/login": `<form><input name="login" autocomplete="username"><input type="password" name="pw"></form>`,
   "/signup": `<form><input type="email" autocomplete="email"><input type="password" autocomplete="new-password"><input type="password" autocomplete="new-password"></form>`,
   "/otp": `<form><input autocomplete="one-time-code"></form>`,
-  "/join": `<h1>Create your account</h1><form><input type="email" name="email"><input type="password" name="pw"><button>Create account</button></form>`,
-  "/start": `<form><input type="email" name="email"><input type="password" name="pw"><button>Continue</button></form>`,
+  "/join": `<h1>Create your account</h1><form><input name="first" placeholder="First name"><input type="email" name="email" placeholder="Email">` +
+    `<input type="password" name="pw" placeholder="Password"><label><input type="checkbox"> I agree to the terms</label><button>Create account</button></form>`,
+  "/change": `<form><h2>Change password</h2><input type="password" name="pw" placeholder="Current password">` +
+    `<input type="password" name="new" placeholder="New password"><input type="password" name="again" placeholder="Confirm new password"><button>Update</button></form>`,
   "/address": `<form><input name="fullname" autocomplete="name"><input type="email" name="mail">` +
     `<textarea name="address"></textarea><input name="zip"><select name="country"><option value="">-</option>` +
     `<option value="FR">France</option><option value="GB">United Kingdom</option></select></form>`,
@@ -68,7 +70,8 @@ async function main() {
     return { ...base, totp: "123456" };
   });
 
-  const web = http.createServer((q, r) => r.end(`<!doctype html><body>${PAGES[q.url] || ""}</body>`));
+  // Real pages have more than the form (a lone `body > form` reads as a page wrapper).
+  const web = http.createServer((q, r) => r.end(`<!doctype html><body><header><a href="/">Example</a></header><main>${PAGES[q.url] || ""}</main><footer>Example Inc.</footer></body>`));
   await new Promise(r => web.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${web.address().port}`;
 
@@ -160,9 +163,19 @@ async function main() {
     };
     await pick("/join", ["ArrowDown", "Enter"]);
     await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "Gen-erated-1");
-    // Could be either: the saved logins and "generate" (last row).
-    await pick("/start", ["ArrowUp", "Enter"]);
-    await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "Gen-erated-1");
+    // Change password: the current password gets the login, the new ones stay empty.
+    await pick("/change", ["ArrowDown", "Enter"]);
+    await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "hunter2");
+    assert.deepStrictEqual(await page.$$eval("input[name=new], input[name=again]", els => els.map(e => e.value)), ["", ""]);
+    // Identity fields: focus offers "Fill identity".
+    await page.goto(base + "/address");
+    await page.waitForTimeout(300);
+    await page.focus("input[name=fullname]");
+    await page.waitForTimeout(300);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector("input[name=zip]").value === "N1 9GU");
+    assert.strictEqual(await page.inputValue("select"), "GB");
     await clickIcon("/signup", "input[type=password]", ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"]);
     await page.waitForFunction(() => document.querySelector("input[type=password]").value === "Gen-erated-1");
 
@@ -189,8 +202,8 @@ async function main() {
     assert.ok(matches.every(m => m.host === "127.0.0.1"));
 
     const reqs = app.seen.filter(m => m.type === "fill_request");
-    assert.deepStrictEqual(reqs.map(m => m.mode), ["login", "signup", "totp", "identity", "login", "login", "signup", "login", "signup", "signup", "signup", "login"]);
-    assert.deepStrictEqual(reqs.map(m => m.entry_id), [undefined, undefined, undefined, undefined, "7", "7", undefined, "9", undefined, undefined, undefined, undefined]);
+    assert.deepStrictEqual(reqs.map(m => m.mode), ["login", "signup", "totp", "identity", "login", "login", "signup", "login", "signup", "login", "identity", "signup", "login"]);
+    assert.deepStrictEqual(reqs.map(m => m.entry_id), [undefined, undefined, undefined, undefined, "7", "7", undefined, "9", undefined, "7", undefined, undefined, undefined]);
     const saved = reqs[6];
     assert.deepStrictEqual([saved.username, saved.password], ["typed@example.com", "my-typed-pw"]);
     assert.ok(reqs.every((m, i) => i === 6 || m.password === undefined), "password sent outside Save new login");
