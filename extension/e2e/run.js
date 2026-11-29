@@ -60,6 +60,7 @@ async function main() {
         logins: [{ id: "7", name: "Personal", username: "alice" }, { id: "9", name: "Work", username: "alice@work.example" }],
         identities: [{ id: "12", name: "Ada Lovelace" }] };
     }
+    if (m.type === "generate") return { v: 1, type: "generate", req_id: m.req_id, password: "Gen-from-app-1" };
     if (m.type !== "fill_request") return null;
     const base = { v: 1, type: "fill", req_id: m.req_id, host: m.host };
     if (m.mode === "login" && m.entry_id === "9") return { ...base, username: "alice@work.example", password: "work-pw" };
@@ -167,10 +168,9 @@ async function main() {
     // Generate fills the password at once, even if Create Login is then closed.
     cancelSignup = true;
     await pick("/join", ["ArrowDown", "Enter"]);
-    await page.waitForFunction(() => document.querySelector("input[name=pw]").value.length === 20);
+    await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "Gen-from-app-1");
     await page.waitForTimeout(300);
     cancelSignup = false;
-    const generated = await page.inputValue("input[name=pw]");
     // Change password: the current password gets the login, the new ones stay empty.
     await pick("/change", ["ArrowDown", "Enter"]);
     await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "hunter2");
@@ -185,7 +185,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("input[name=zip]").value === "N1 9GU");
     assert.strictEqual(await page.inputValue("select"), "GB");
     await clickIcon("/signup", "input[type=password]", ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"]);
-    await page.waitForFunction(() => document.querySelector("input[type=password]").value.length === 20);
+    await page.waitForFunction(() => document.querySelector("input[type=password]").value === "Gen-from-app-1");
 
     // Locked: the icon becomes a padlock + logo pill; one click starts the
     // unlock (a plain fill request; the app shows its panel), no menu.
@@ -215,8 +215,8 @@ async function main() {
     const saved = reqs[6];
     assert.deepStrictEqual([saved.username, saved.password], ["typed@example.com", "my-typed-pw"]);
     // Generate sends the password it filled, so Create Login saves that one.
-    assert.strictEqual(reqs[8].password, generated);
-    assert.strictEqual(reqs[11].password.length, 20);
+    assert.strictEqual(reqs[8].password, "Gen-from-app-1");
+    assert.strictEqual(reqs[11].password, "Gen-from-app-1");
     assert.ok(reqs.every((m, i) => [6, 8, 11].includes(i) || m.password === undefined), "password sent outside Save new login / Generate");
     for (const m of reqs) {
       assert.strictEqual(m.host, "127.0.0.1");

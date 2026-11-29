@@ -15,6 +15,9 @@ public protocol BridgeDelegate: AnyObject {
     /// none while locked.
     func bridge(hasMatch host: String,
                 reply: @escaping (_ logins: [LoginSummary], _ identities: [LoginSummary], _ locked: Bool) -> Void)
+    /// The field menu's "Generate a strong password": a new password from the
+    /// app's generator settings (works while locked; nothing is saved).
+    func bridgeGeneratePassword() -> String?
 }
 
 /// Unix socket server for `99p-bridge` (SPEC §12.1): directory 0700,
@@ -138,6 +141,13 @@ public final class BridgeServer {
                     let ids = locked ? [] : identities.prefix(20).map { ["id": $0.id, "name": $0.name] }
                     conn?.send(["v": 1, "type": "has_match", "req_id": reqId, "match": !list.isEmpty,
                                 "locked": locked, "logins": list.map(\.message), "identities": ids])
+                }
+            case "generate":
+                let reqId = msg["req_id"] as? String ?? ""
+                if let pw = delegate?.bridgeGeneratePassword() {
+                    conn.send(["v": 1, "type": "generate", "req_id": reqId, "password": pw])
+                } else {
+                    conn.send(["v": 1, "type": "error", "code": "unavailable", "req_id": reqId])
                 }
             case "cancel":
                 if let id = msg["req_id"] as? String { delegate?.bridge(cancel: id) }

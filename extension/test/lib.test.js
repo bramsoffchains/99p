@@ -125,13 +125,11 @@ test("fillRequest sends a typed password only for signup (Save new login)", () =
   assert.strictEqual(P99.fillRequest("r1", "login", site, "u", null, undefined, "typed").password, undefined);
 });
 
-test("generatePassword: 20 chars, every class, from the generator's alphabet", () => {
-  const all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&*+-./:;=?@^_~()[]{}";
-  for (let i = 0; i < 50; i++) {
-    const pw = P99.generatePassword();
-    assert.strictEqual(pw.length, 20);
-    assert.ok([...pw].every(c => all.includes(c)));
-    for (const re of [/[a-z]/, /[A-Z]/, /[0-9]/, /[^a-zA-Z0-9]/]) assert.ok(re.test(pw), pw);
-  }
-  assert.notStrictEqual(P99.generatePassword(), P99.generatePassword());
+test("generate: the app's password, only if it answers this request", () => {
+  assert.deepStrictEqual(P99.generateRequest("g1"), { v: 1, type: "generate", req_id: "g1" });
+  assert.strictEqual(P99.acceptGenerate({ v: 1, type: "generate", req_id: "g1", password: "Pw-1" }, "g1"), "Pw-1");
+  assert.strictEqual(P99.acceptGenerate({ v: 1, type: "generate", req_id: "other", password: "Pw-1" }, "g1"), null);
+  assert.strictEqual(P99.acceptGenerate({ v: 1, type: "generate", req_id: "g1", password: "" }, "g1"), null);
+  assert.strictEqual(P99.acceptGenerate({ v: 1, type: "error", code: "unavailable" }, "g1"), null);
+  assert.strictEqual(P99.acceptGenerate(null, "g1"), null);
 });

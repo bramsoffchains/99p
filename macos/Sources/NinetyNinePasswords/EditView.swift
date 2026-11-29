@@ -247,8 +247,7 @@ struct EditView: View {
         guard let e = entry else {
             rows = template()
             if kind == EntryKind.login, let i = rows.firstIndex(where: { $0.kind == FieldKind.password }) {
-                rows[i].value = (try? Vault.password(length: 20, flags: PasswordClass.lower | PasswordClass.upper
-                                                    | PasswordClass.digits | PasswordClass.symbols)) ?? ""
+                rows[i].value = PasswordGenerator.make() ?? ""
             }
             if kind == EntryKind.login, let req = model.fill {
                 name = req.siteName
@@ -345,12 +344,24 @@ struct PasswordField: View {
 
     func generate() {
         show = true
-        if useWords {
-            value = (try? Vault.passphrase(words: max(3, Int(length / 4)))) ?? value
-        } else {
-            var flags = PasswordClass.lower | PasswordClass.upper | PasswordClass.digits
-            if symbols { flags |= PasswordClass.symbols }
-            value = (try? Vault.password(length: Int(length), flags: flags)) ?? value
-        }
+        value = PasswordGenerator.make(length: length, symbols: symbols, words: useWords) ?? value
+    }
+}
+
+/// The password generator with the options last set in its popover
+/// (gen.* defaults), shared by new logins and the extension's Generate.
+enum PasswordGenerator {
+    static func make() -> String? {
+        let d = UserDefaults.standard
+        return make(length: d.object(forKey: "gen.length") as? Double ?? 20,
+                    symbols: d.object(forKey: "gen.symbols") as? Bool ?? true,
+                    words: d.object(forKey: "gen.words") as? Bool ?? false)
+    }
+
+    static func make(length: Double, symbols: Bool, words: Bool) -> String? {
+        if words { return try? Vault.passphrase(words: max(3, Int(length / 4))) }
+        var flags = PasswordClass.lower | PasswordClass.upper | PasswordClass.digits
+        if symbols { flags |= PasswordClass.symbols }
+        return try? Vault.password(length: Int(length), flags: flags)
     }
 }

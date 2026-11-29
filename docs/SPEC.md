@@ -596,11 +596,13 @@ Extension to app:
   then "Generate a strong password", "Save new login" and "Open 99passwords".
   "Save new login" sends a `signup` request with `"password"` set to what the
   user typed in the page; Create Login then uses it instead of a generated one.
-  "Generate a strong password" first generates one in the service worker (the
-  core's default: 20 characters from lowercase, uppercase, digits and
-  `!#$%&*+-./:;=?@^_~()[]{}`, at least one of each, uniform), fills it into
-  the page's password fields at once, then sends it the same way, so it is in
-  the page even if Create Login is closed without saving. These are the only
+  "Generate a strong password" first asks the app for one
+  (`{"type":"generate","req_id":"g1"}` → `{"type":"generate","req_id":"g1","password":"…"}`,
+  made with the app's generator settings: length, symbols, random or words;
+  answered while locked too, nothing is saved), fills it into the page's
+  password fields at once, then sends it the same way, so it is in the page
+  even if Create Login is closed without saving. Without an answer the
+  extension sends a plain `signup` request and Create Login generates one. These are the only
   cases where the extension sends a password to the app.
 - A new login's default name is the site's main domain without the TLD,
   capitalised: `github.com` → "Github", `app.example.co.uk` → "Example".

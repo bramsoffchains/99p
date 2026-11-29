@@ -11,6 +11,7 @@ final class FakeApp: BridgeDelegate {
         reply(.fill(username: "alice", password: "hunter2", totp: nil))
     }
     func bridge(cancel reqId: String) { cancelled.append(reqId) }
+    func bridgeGeneratePassword() -> String? { "Gen-from-app-1" }
     func bridge(hasMatch host: String, reply: @escaping ([LoginSummary], [LoginSummary], Bool) -> Void) {
         reply(host == "github.com" ? [LoginSummary(id: "7", name: "GitHub", username: "alice"),
                                       LoginSummary(id: "9", name: "GitHub work", username: nil)] : [],
@@ -170,6 +171,11 @@ final class Client {
         XCTAssertEqual(ids.map { $0["name"] as? String }, ["Ada Lovelace"])
         XCTAssertEqual(ids.first?["id"] as? String, "12")
         XCTAssertNil(ids.first?["username"])
+        try c.send(["v": 1, "type": "generate", "req_id": "g1"])
+        let g1 = try c.receive()
+        XCTAssertEqual(g1["type"] as? String, "generate")
+        XCTAssertEqual(g1["req_id"] as? String, "g1")
+        XCTAssertEqual(g1["password"] as? String, "Gen-from-app-1")
         try c.send(["v": 1, "type": "has_match", "req_id": "m2", "host": "example.com"])
         XCTAssertEqual(try c.receive()["match"] as? Bool, false)
 

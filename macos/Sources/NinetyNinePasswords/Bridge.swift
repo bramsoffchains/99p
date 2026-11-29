@@ -61,6 +61,8 @@ final class BridgeHandler: BridgeDelegate {
         }
     }
 
+    func bridgeGeneratePassword() -> String? { PasswordGenerator.make() }
+
     func bridge(cancel reqId: String) {
         Task { @MainActor [weak self] in self?.model?.cancelFill(reqId: reqId, notify: false) }
     }
