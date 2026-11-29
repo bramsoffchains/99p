@@ -265,11 +265,12 @@ final class AppModel: ObservableObject {
         fillReply = reply
         query = ""
         fillMatches = []
-        // Picked in the field dropdown: fill that login without the panel,
-        // if it really is one of this site's logins.
-        if let id = request.entryId, request.mode == .login, screen == .unlocked {
+        // Picked in the field dropdown: fill that login (if it really is one
+        // of this site's logins) or identity without the panel.
+        if let id = request.entryId, request.mode == .login || request.mode == .identity, screen == .unlocked {
             Task {
-                if let e = await matchingLogins(request.host).first(where: { $0.id == id }), fill?.reqId == request.reqId {
+                let picks = request.mode == .identity ? await identities() : await matchingLogins(request.host)
+                if let e = picks.first(where: { $0.id == id }), fill?.reqId == request.reqId {
                     completeFill(e)
                 } else if fill?.reqId == request.reqId {
                     route = .list
@@ -291,6 +292,13 @@ final class AppModel: ObservableObject {
         guard screen == .unlocked, let s = session else { return [] }
         let found = (try? await vault.run { try s.entries(host: host) }) ?? []
         return found.filter { $0.kind == EntryKind.login }
+    }
+
+    /// For identity fields in the extension's dropdown: every identity.
+    func identities() async -> [EntryInfo] {
+        guard screen == .unlocked, let s = session else { return [] }
+        let all = (try? await vault.run { try s.entries() }) ?? []
+        return all.filter { $0.kind == EntryKind.identity }
     }
 
     /// Drops the pending request; `notify` tells the extension it was cancelled.

@@ -11,9 +11,10 @@ final class FakeApp: BridgeDelegate {
         reply(.fill(username: "alice", password: "hunter2", totp: nil))
     }
     func bridge(cancel reqId: String) { cancelled.append(reqId) }
-    func bridge(hasMatch host: String, reply: @escaping ([LoginSummary], Bool) -> Void) {
+    func bridge(hasMatch host: String, reply: @escaping ([LoginSummary], [LoginSummary], Bool) -> Void) {
         reply(host == "github.com" ? [LoginSummary(id: "7", name: "GitHub", username: "alice"),
-                                      LoginSummary(id: "9", name: "GitHub work", username: nil)] : [], false)
+                                      LoginSummary(id: "9", name: "GitHub work", username: nil)] : [],
+              [LoginSummary(id: "12", name: "Ada Lovelace", username: "ignored")], false)
     }
 }
 
@@ -165,6 +166,10 @@ final class Client {
         XCTAssertEqual(logins.first?["username"] as? String, "alice")
         XCTAssertNil(logins.last?["username"])
         XCTAssertEqual(logins.first?["id"] as? String, "7")
+        let ids = m1["identities"] as? [[String: Any]] ?? []
+        XCTAssertEqual(ids.map { $0["name"] as? String }, ["Ada Lovelace"])
+        XCTAssertEqual(ids.first?["id"] as? String, "12")
+        XCTAssertNil(ids.first?["username"])
         try c.send(["v": 1, "type": "has_match", "req_id": "m2", "host": "example.com"])
         XCTAssertEqual(try c.receive()["match"] as? Bool, false)
 

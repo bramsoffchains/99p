@@ -574,20 +574,24 @@ Extension to app:
     same entry id.
   - `identity` is sent for forms with two or more name, email, phone or address
     fields (or a lone email field) and no password or code field, or when the
-    user picks "Fill identity" in an identity field's dropdown. Email fields
-    offer "Fill identity" first everywhere except as a login's username. The app lists Identity entries and
+    user picks an identity (or "Fill identity" when there is none) in an
+    identity field's dropdown. Email fields are identity fields everywhere
+    except as a login's username. The app lists Identity entries and
     replies `{"type":"fill",…,"identity":{"first_name","last_name","email","phone","street","city","postcode","region","country"}}`
     (present keys only). The page fills empty fields by `autocomplete` token,
     then by name/id/placeholder/label hints.
 - `{"type":"has_match","req_id":"m1","host":"github.com"}` →
-  `{"type":"has_match","req_id":"m1","match":true,"locked":false,"logins":[{"id":"7","name":"GitHub","username":"alice"}]}`.
+  `{"type":"has_match","req_id":"m1","match":true,"locked":false,"logins":[{"id":"7","name":"GitHub","username":"alice"}],"identities":[{"id":"12","name":"Ada Lovelace"}]}`.
   Drives the red dot on the toolbar icon and the dropdown under a login
   field. `logins` are the host's login entries (same rule as the panel's
   suggestions, at most 20) with name and username only, never a secret.
-  While the vault is locked, `match` is false and `logins` is empty.
-- `fill_request` may carry `"entry_id":"7"`, the login picked in that
-  dropdown. If the vault is unlocked and that entry matches the host, the app
-  fills it without showing the panel; otherwise it shows the panel as usual.
+  `identities` are all Identity entries (at most 20) with id and name (the
+  full name) only, listed in an identity field's dropdown. While the vault is
+  locked, `match` is false and both lists are empty.
+- `fill_request` may carry `"entry_id":"7"`, the login or identity picked in
+  that dropdown. If the vault is unlocked and that entry is one of the host's
+  logins (`login`) or an identity (`identity`), the app fills it without
+  showing the panel; otherwise it shows the panel as usual.
 - Clicking the 99passwords icon in a field opens a menu: the site's logins,
   then "Generate a strong password", "Save new login" and "Open 99passwords".
   "Save new login" sends a `signup` request with `"password"` set to what the

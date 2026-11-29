@@ -16,7 +16,7 @@ Field detection is Proton Pass's engine, vendored as one file in
 - `content.js`: the 99passwords icon in login and identity fields (on focus or hover) and a dropdown under the
   field: the site's saved logins by name and username (pick one with the mouse
   or arrow keys and Enter to fill it), "Generate a strong password" on
-  signup forms, or "Fill identity" on name, email, phone and address fields. Clicking the field icon
+  signup forms, or your identities by full name on name, email, phone and address fields. Clicking the field icon
   opens the full menu: logins, Generate, Save new login (sends what you typed
   to the app's Create Login) and Open 99passwords.
 - `icons/`: the app logo (cropped from `macos/AppIcon.icns`).

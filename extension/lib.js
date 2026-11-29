@@ -148,14 +148,19 @@ const P99 = (() => {
   // logins: names and usernames only (no secrets), for the field dropdown.
   function acceptHasMatch(reply, reqId) {
     if (!reply || reply.v !== 1 || reply.type !== "has_match" || reply.req_id !== reqId) {
-      return { match: false, locked: false, ok: false, logins: [] };
+      return { match: false, locked: false, ok: false, logins: [], identities: [] };
     }
     const str = (v, n) => typeof v === "string" && v ? v.slice(0, n) : null;
     const logins = (Array.isArray(reply.logins) ? reply.logins : [])
       .filter(l => l && isEntryId(l.id) && str(l.name, 200))
       .slice(0, MAX_LOGINS)
       .map(l => ({ id: l.id, name: str(l.name, 200), username: str(l.username, 200) }));
-    return { match: reply.match === true, locked: reply.locked === true, ok: true, logins };
+    // identities: names only (the full name), for identity fields.
+    const identities = (Array.isArray(reply.identities) ? reply.identities : [])
+      .filter(l => l && isEntryId(l.id) && str(l.name, 200))
+      .slice(0, MAX_LOGINS)
+      .map(l => ({ id: l.id, name: str(l.name, 200) }));
+    return { match: reply.match === true, locked: reply.locked === true, ok: true, logins, identities };
   }
 
   function base64(bytes) {

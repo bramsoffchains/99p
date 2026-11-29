@@ -180,7 +180,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       ["signup", "save", "identity"].includes(msg.mode) ? msg.mode : undefined);
   }
   if (msg.type === "p99_has_match") {
-    checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [] }));
+    checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [], identities: r.identities || [] }));
     return true;
   }
 });

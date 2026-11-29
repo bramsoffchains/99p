@@ -80,11 +80,15 @@ test("isFaviconPng checks signature, 32x32 and size", () => {
 test("has_match: request carries only the host; reply must answer it", () => {
   assert.deepStrictEqual(P99.hasMatchRequest("m1", "github.com"), { v: 1, type: "has_match", req_id: "m1", host: "github.com" });
   assert.deepStrictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: true, locked: false }, "m1"),
-    { match: true, locked: false, ok: true, logins: [] });
+    { match: true, locked: false, ok: true, logins: [], identities: [] });
   const r = P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: true, logins: [
     { id: "12", name: "GitHub", username: "alice", password: "leak" }, { id: "x", name: "bad id" },
     { id: "13", name: "" }, { id: "14", name: "Work" }] }, "m1");
   assert.deepStrictEqual(r.logins, [{ id: "12", name: "GitHub", username: "alice" }, { id: "14", name: "Work", username: null }]);
+  const ids = P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", identities: [
+    { id: "20", name: "Ada Lovelace", email: "ada@example.com" }, { id: "y", name: "bad id" }, { id: "21", name: "" }] }, "m1");
+  assert.deepStrictEqual(ids.identities, [{ id: "20", name: "Ada Lovelace" }]);
+  assert.strictEqual(P99.fillRequest("r1", "identity", { host: "a.com", origin: "https://a.com" }, null, null, "20").entry_id, "20");
   assert.strictEqual(P99.fillRequest("r1", "login", { host: "a.com", origin: "https://a.com" }, null, null, "12").entry_id, "12");
   assert.strictEqual(P99.fillRequest("r1", "login", { host: "a.com", origin: "https://a.com" }, null, null, "1; x").entry_id, undefined);
   assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "other", match: true }, "m1").match, false);

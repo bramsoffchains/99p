@@ -19,7 +19,7 @@ const PAGES = {
     { u: ["login", "username"], p: ["login", "password"] }],
   signup: [`<h1>Create your account</h1><form><input id="fn" name="first_name" placeholder="First name"><input id="e" type="email" placeholder="Email">` +
     `<input id="p" type="password" placeholder="Password"><label><input type="checkbox"> I agree to the terms</label><button>Create account</button></form>`,
-  { fn: ["signup", "identity"], e: ["signup", "username"], p: ["signup", "password"] }],
+  { fn: ["signup", "identity"], e: ["signup", "identity"], p: ["signup", "password"] }],
   change: [`<form><h2>Change password</h2><input id="a" type="password" placeholder="Current password">` +
     `<input id="b" type="password" placeholder="New password"><input id="c" type="password" placeholder="Confirm new password"><button>Update</button></form>`,
   { a: ["login", "password"], b: ["login", null] }],

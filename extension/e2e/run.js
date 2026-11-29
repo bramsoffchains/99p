@@ -56,7 +56,8 @@ async function main() {
     if (m.type === "has_match" && locked) return { v: 1, type: "has_match", req_id: m.req_id, match: false, locked: true, logins: [] };
     if (m.type === "has_match") {
       return { v: 1, type: "has_match", req_id: m.req_id, match: true, locked: false,
-        logins: [{ id: "7", name: "Personal", username: "alice" }, { id: "9", name: "Work", username: "alice@work.example" }] };
+        logins: [{ id: "7", name: "Personal", username: "alice" }, { id: "9", name: "Work", username: "alice@work.example" }],
+        identities: [{ id: "12", name: "Ada Lovelace" }] };
     }
     if (m.type !== "fill_request") return null;
     const base = { v: 1, type: "fill", req_id: m.req_id, host: m.host };
@@ -167,7 +168,7 @@ async function main() {
     await pick("/change", ["ArrowDown", "Enter"]);
     await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "hunter2");
     assert.deepStrictEqual(await page.$$eval("input[name=new], input[name=again]", els => els.map(e => e.value)), ["", ""]);
-    // Identity fields: focus offers "Fill identity".
+    // Identity fields: focus lists the identities by full name.
     await page.goto(base + "/address");
     await page.waitForTimeout(300);
     await page.focus("input[name=fullname]");
@@ -203,7 +204,7 @@ async function main() {
 
     const reqs = app.seen.filter(m => m.type === "fill_request");
     assert.deepStrictEqual(reqs.map(m => m.mode), ["login", "signup", "totp", "identity", "login", "login", "signup", "login", "signup", "login", "identity", "signup", "login"]);
-    assert.deepStrictEqual(reqs.map(m => m.entry_id), [undefined, undefined, undefined, undefined, "7", "7", undefined, "9", undefined, "7", undefined, undefined, undefined]);
+    assert.deepStrictEqual(reqs.map(m => m.entry_id), [undefined, undefined, undefined, undefined, "7", "7", undefined, "9", undefined, "7", "12", undefined, undefined]);
     const saved = reqs[6];
     assert.deepStrictEqual([saved.username, saved.password], ["typed@example.com", "my-typed-pw"]);
     assert.ok(reqs.every((m, i) => i === 6 || m.password === undefined), "password sent outside Save new login");
