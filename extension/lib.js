@@ -163,6 +163,23 @@ const P99 = (() => {
     return { match: reply.match === true, locked: reply.locked === true, ok: true, logins, identities };
   }
 
+  // A strong password, like the app's default generator (SPEC §12.2): 20
+  // characters from lower, upper, digits and symbols, at least one of each,
+  // uniform (whole candidates are rejected until every class is present).
+  // rand(n) fills a Uint32Array of length n; defaults to crypto.getRandomValues.
+  const PW_CLASSES = ["abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789", "!#$%&*+-./:;=?@^_~()[]{}"];
+  function generatePassword(rand = n => crypto.getRandomValues(new Uint32Array(n))) {
+    const all = PW_CLASSES.join("");
+    const limit = Math.floor(2 ** 32 / all.length) * all.length; // reject to avoid modulo bias
+    for (;;) {
+      let pw = "";
+      while (pw.length < 20) {
+        for (const x of rand(20)) if (x < limit && pw.length < 20) pw += all[x % all.length];
+      }
+      if (PW_CLASSES.every(set => [...pw].some(c => set.includes(c)))) return pw;
+    }
+  }
+
   function base64(bytes) {
     let s = "";
     for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -179,7 +196,7 @@ const P99 = (() => {
   }
 
   return { siteFromUrl, plan, identityKey, identityValue, fillRequest, acceptFill,
-    hasMatchRequest, acceptHasMatch, isEntryId, base64, isFaviconPng, MAX_FAVICON };
+    hasMatchRequest, acceptHasMatch, isEntryId, generatePassword, base64, isFaviconPng, MAX_FAVICON };
 })();
 
 if (typeof module !== "undefined") module.exports = P99;

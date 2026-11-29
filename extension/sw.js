@@ -75,6 +75,14 @@ async function startFill(tab, entryId, force) {
   if (!site || busy.has(tab.id)) return;
   busy.add(tab.id);
   try {
+    // Generate: fill a fresh password into the page now, then hand it to the
+    // app's Create Login like "Save new login" (it saves that exact password).
+    if (force === "signup") {
+      let pw = P99.generatePassword();
+      try { await inject(tab.id, (c, o) => __p99.fill(c, o), [{ password: pw, signup: true }, site.origin]); } catch { /* no access */ }
+      pw = null;
+      force = "save";
+    }
     let probe = { mode: "login", username: null };
     try { probe = (await inject(tab.id, f => __p99.probe(f), [force || null])) || probe; } catch { /* no access: still ask */ }
     const reqId = crypto.randomUUID();

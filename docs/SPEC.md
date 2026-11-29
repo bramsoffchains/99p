@@ -595,8 +595,13 @@ Extension to app:
 - Clicking the 99passwords icon in a field opens a menu: the site's logins,
   then "Generate a strong password", "Save new login" and "Open 99passwords".
   "Save new login" sends a `signup` request with `"password"` set to what the
-  user typed in the page (the only case where the extension sends a password
-  to the app); Create Login then uses it instead of a generated one.
+  user typed in the page; Create Login then uses it instead of a generated one.
+  "Generate a strong password" first generates one in the service worker (the
+  core's default: 20 characters from lowercase, uppercase, digits and
+  `!#$%&*+-./:;=?@^_~()[]{}`, at least one of each, uniform), fills it into
+  the page's password fields at once, then sends it the same way, so it is in
+  the page even if Create Login is closed without saving. These are the only
+  cases where the extension sends a password to the app.
 - A new login's default name is the site's main domain without the TLD,
   capitalised: `github.com` → "Github", `app.example.co.uk` → "Example".
 - Field detection uses Proton Pass's engine (`extension/vendor/`, MPL-2.0,

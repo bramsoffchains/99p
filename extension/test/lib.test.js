@@ -124,3 +124,14 @@ test("fillRequest sends a typed password only for signup (Save new login)", () =
   assert.strictEqual(P99.fillRequest("r1", "signup", site, "u", null, undefined, "typed").password, "typed");
   assert.strictEqual(P99.fillRequest("r1", "login", site, "u", null, undefined, "typed").password, undefined);
 });
+
+test("generatePassword: 20 chars, every class, from the generator's alphabet", () => {
+  const all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&*+-./:;=?@^_~()[]{}";
+  for (let i = 0; i < 50; i++) {
+    const pw = P99.generatePassword();
+    assert.strictEqual(pw.length, 20);
+    assert.ok([...pw].every(c => all.includes(c)));
+    for (const re of [/[a-z]/, /[A-Z]/, /[0-9]/, /[^a-zA-Z0-9]/]) assert.ok(re.test(pw), pw);
+  }
+  assert.notStrictEqual(P99.generatePassword(), P99.generatePassword());
+});
