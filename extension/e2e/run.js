@@ -51,7 +51,7 @@ async function main() {
   }));
 
   let locked = false;
-  let cancelSignup = false; // the user closes Create Login without saving
+  let cancelSignup = false; // the user regenerates in Create Login, then closes it without saving
   const app = await startFakeApp(sock, m => {
     if (m.type === "hello") return { v: 1, type: "hello", app_version: "test", locked: false };
     if (m.type === "has_match" && locked) return { v: 1, type: "has_match", req_id: m.req_id, match: false, locked: true, logins: [] };
@@ -65,7 +65,11 @@ async function main() {
     const base = { v: 1, type: "fill", req_id: m.req_id, host: m.host };
     if (m.mode === "login" && m.entry_id === "9") return { ...base, username: "alice@work.example", password: "work-pw" };
     if (m.mode === "login") return { ...base, username: "alice", password: "hunter2" };
-    if (m.mode === "signup" && cancelSignup) return { v: 1, type: "cancel", req_id: m.req_id };
+    if (m.mode === "signup" && cancelSignup) {
+      return [{ v: 1, type: "fill_preview", req_id: m.req_id, host: m.host, password: "Regen-in-app-2" },
+        { v: 1, type: "fill_preview", req_id: m.req_id, host: "evil.example", password: "wrong-host" },
+        { v: 1, type: "cancel", req_id: m.req_id }];
+    }
     if (m.mode === "signup") return { ...base, username: m.username || "new@example.com", password: m.password || "Gen-erated-1" };
     if (m.mode === "identity") {
       return { ...base, identity: { first_name: "Ada", last_name: "Lovelace", email: "ada@example.com",
@@ -165,11 +169,13 @@ async function main() {
       await page.waitForTimeout(300);
       for (const k of keys) await page.keyboard.press(k);
     };
-    // Generate fills the password at once, even if Create Login is then closed.
+    // Generate fills the password at once; regenerating in Create Login
+    // updates the page live (only for this host), even if it is then closed.
     cancelSignup = true;
     await pick("/join", ["ArrowDown", "Enter"]);
-    await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "Gen-from-app-1");
+    await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "Regen-in-app-2");
     await page.waitForTimeout(300);
+    assert.strictEqual(await page.inputValue("input[name=pw]"), "Regen-in-app-2");
     cancelSignup = false;
     // Change password: the current password gets the login, the new ones stay empty.
     await pick("/change", ["ArrowDown", "Enter"]);

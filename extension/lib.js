@@ -131,6 +131,14 @@ const P99 = (() => {
     return m;
   }
 
+  // Create Login's password changed before "Fill & Save": the new password,
+  // only for this request and host.
+  function acceptPreview(msg, reqId, host) {
+    const ok = msg && msg.v === 1 && msg.type === "fill_preview" && msg.req_id === reqId && msg.host === host &&
+      typeof msg.password === "string" && msg.password && msg.password.length <= 1024;
+    return ok ? msg.password : null;
+  }
+
   // A reply is only used if it answers this request for this host.
   function acceptFill(reply, reqId, host) {
     return !!reply && reply.v === 1 && reply.type === "fill" && reply.req_id === reqId && reply.host === host;
@@ -189,7 +197,7 @@ const P99 = (() => {
     return dv.getUint32(16) === 32 && dv.getUint32(20) === 32;
   }
 
-  return { siteFromUrl, plan, identityKey, identityValue, fillRequest, acceptFill,
+  return { siteFromUrl, plan, identityKey, identityValue, fillRequest, acceptFill, acceptPreview,
     hasMatchRequest, acceptHasMatch, isEntryId, generateRequest, acceptGenerate, base64, isFaviconPng, MAX_FAVICON };
 })();
 

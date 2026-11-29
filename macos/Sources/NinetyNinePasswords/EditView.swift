@@ -146,6 +146,7 @@ struct EditView: View {
                 Group {
                     if r.kind == FieldKind.password {
                         PasswordField(value: row.value)
+                            .onChange(of: r.value) { _, v in if entry == nil { model.previewFill(password: v) } }
                     } else if r.kind == FieldKind.customSecret {
                         SecureField("value", text: row.value)
                     } else if r.kind == FieldKind.street {

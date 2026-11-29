@@ -571,7 +571,12 @@ Extension to app:
     `{"type":"cancel","req_id":"r1"}` or `{"type":"error","req_id":"r1","code":"locked"}`.
   - For `signup`, the app shows Create Login with the generator; "Fill & Save"
     saves to the card **before** replying with `fill`. Regenerating updates the
-    same entry id.
+    same entry id. Until then, each change to Create Login's password
+    (regenerated or edited) is sent as
+    `{"type":"fill_preview","req_id":"r1","host":"github.com","password":"…"}`,
+    which does not end the request; the extension fills it into the page's
+    password fields at once if `req_id` and `host` match. Closing Create Login
+    without saving leaves the last one in the page, unsaved.
   - `identity` is sent for forms with two or more name, email, phone or address
     fields (or a lone email field) and no password or code field, or when the
     user picks an identity (or "Fill identity" when there is none) in an

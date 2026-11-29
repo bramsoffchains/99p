@@ -9,6 +9,7 @@ const MATCH_TIMEOUT_MS = 8000; // the bridge may launch the app first
 
 let port = null;
 const pending = new Map(); // req_id -> { resolve, timer }
+const previews = new Map(); // req_id -> fn(msg): fill_preview for a pending signup
 
 function settle(reqId, reply) {
   const p = pending.get(reqId);
@@ -22,7 +23,8 @@ function getPort() {
   if (port) return port;
   port = chrome.runtime.connectNative(HOST_NAME);
   port.onMessage.addListener(msg => {
-    if (msg && typeof msg.req_id === "string") settle(msg.req_id, msg);
+    if (msg && msg.type === "fill_preview") { const f = previews.get(msg.req_id); if (f) f(msg); }
+    else if (msg && typeof msg.req_id === "string") settle(msg.req_id, msg);
     else if (msg && msg.type === "error") for (const id of [...pending.keys()]) settle(id, msg);
   });
   port.onDisconnect.addListener(() => {
@@ -74,6 +76,7 @@ async function startFill(tab, entryId, force) {
   const site = tab && P99.siteFromUrl(tab.url);
   if (!site || busy.has(tab.id)) return;
   busy.add(tab.id);
+  let previewId = null;
   try {
     // Generate: the app makes a password with its generator settings; fill
     // it into the page now, then hand it to Create Login like "Save new
@@ -93,6 +96,16 @@ async function startFill(tab, entryId, force) {
     let probe = { mode: "login", username: null };
     try { probe = (await inject(tab.id, f => __p99.probe(f), [force || null])) || probe; } catch { /* no access: still ask */ }
     const reqId = crypto.randomUUID();
+    // Regenerated (or edited) in Create Login: mirror it into the page now.
+    if (probe.mode === "signup") {
+      previewId = reqId;
+      previews.set(reqId, msg => {
+        let pw = P99.acceptPreview(msg, reqId, site.host);
+        msg.password = null;
+        if (pw) inject(tab.id, (c, o) => __p99.fill(c, o), [{ password: pw, signup: true }, site.origin]).catch(() => {});
+        pw = null;
+      });
+    }
     const reply = await request(P99.fillRequest(reqId, probe.mode, site, probe.username, await favicon(tab.url), entryId, probe.password));
     probe.password = null;
     if (!P99.acceptFill(reply, reqId, site.host)) {
@@ -109,6 +122,7 @@ async function startFill(tab, entryId, force) {
     }
     reply.password = reply.totp = reply.username = reply.identity = null; // drop our references
   } finally {
+    if (previewId) previews.delete(previewId);
     busy.delete(tab.id);
     checkTab(tab.id, true); // a signup may have just saved a login
   }

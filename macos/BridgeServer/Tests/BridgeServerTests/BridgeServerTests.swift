@@ -97,6 +97,10 @@ final class Client {
         let idReply = FillReply.identity(["email": "a@b.c"]).message(for: FillRequest(idMode)!)
         XCTAssertEqual(idReply["type"] as? String, "fill")
         XCTAssertEqual((idReply["identity"] as? [String: String])?["email"], "a@b.c")
+        let preview = FillReply.preview(password: "Pw-2").message(for: FillRequest(base)!)
+        XCTAssertEqual(preview["type"] as? String, "fill_preview")
+        XCTAssertEqual(preview["password"] as? String, "Pw-2")
+        XCTAssertNotNil(preview["host"])
         var badMode = base; badMode["mode"] = "steal"
         XCTAssertNil(FillRequest(badMode))
         var badScheme = base; badScheme["origin"] = "file:///etc"

@@ -301,6 +301,12 @@ final class AppModel: ObservableObject {
         return all.filter { $0.kind == EntryKind.identity }
     }
 
+    /// Create Login for a signup: mirror its password into the page as it changes.
+    func previewFill(password: String) {
+        guard fill?.mode == .signup, let reply = fillReply, !password.isEmpty else { return }
+        reply(.preview(password: password))
+    }
+
     /// Drops the pending request; `notify` tells the extension it was cancelled.
     func cancelFill(reqId: String?, notify: Bool) {
         guard let f = fill, reqId == nil || reqId == f.reqId else { return }

@@ -103,6 +103,9 @@ public enum FillReply {
     /// (`first_name`, `last_name`, `email`, `phone`, `street`, `city`,
     /// `postcode`, `region`, `country`).
     case identity([String: String])
+    /// Create Login's password changed (regenerated or edited) before
+    /// "Fill & Save": the page shows it at once. Does not end the request.
+    case preview(password: String)
     case cancel
     case error(code: String)
 
@@ -119,6 +122,10 @@ public enum FillReply {
             m["type"] = "fill"
             m["host"] = req.host
             m["identity"] = fields
+        case let .preview(password):
+            m["type"] = "fill_preview"
+            m["host"] = req.host
+            m["password"] = password
         case .cancel:
             m["type"] = "cancel"
         case let .error(code):

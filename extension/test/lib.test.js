@@ -133,3 +133,13 @@ test("generate: the app's password, only if it answers this request", () => {
   assert.strictEqual(P99.acceptGenerate({ v: 1, type: "error", code: "unavailable" }, "g1"), null);
   assert.strictEqual(P99.acceptGenerate(null, "g1"), null);
 });
+
+test("fill_preview: Create Login's new password, only for this request and host", () => {
+  const m = { v: 1, type: "fill_preview", req_id: "r1", host: "a.com", password: "Pw-2" };
+  assert.strictEqual(P99.acceptPreview(m, "r1", "a.com"), "Pw-2");
+  assert.strictEqual(P99.acceptPreview(m, "r2", "a.com"), null);
+  assert.strictEqual(P99.acceptPreview(m, "r1", "b.com"), null);
+  assert.strictEqual(P99.acceptPreview({ ...m, type: "fill" }, "r1", "a.com"), null);
+  assert.strictEqual(P99.acceptPreview({ ...m, password: "" }, "r1", "a.com"), null);
+  assert.strictEqual(P99.acceptPreview(null, "r1", "a.com"), null);
+});
