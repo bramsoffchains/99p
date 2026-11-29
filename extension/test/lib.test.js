@@ -46,7 +46,7 @@ test("plan: codes, identities and nothing", () => {
   assert.strictEqual(id.mode, "identity");
   assert.strictEqual(id.username, null);
   assert.deepStrictEqual(id.identity.map(x => x.key), ["name", "email", "postcode"]);
-  assert.strictEqual(P99.plan(form("noop", "email")).mode, null);
+  assert.strictEqual(P99.plan(form("noop", "email")).mode, "identity"); // a lone email (newsletter) fills from an identity
   assert.strictEqual(P99.plan(form("recovery", "email")).mode, null);
   assert.strictEqual(P99.plan(form("recovery", "email")).username, null);
 });

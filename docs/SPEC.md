@@ -573,8 +573,9 @@ Extension to app:
     saves to the card **before** replying with `fill`. Regenerating updates the
     same entry id.
   - `identity` is sent for forms with two or more name, email, phone or address
-    fields and no password or code field, or when the user picks "Fill
-    identity" in an identity field's dropdown. The app lists Identity entries and
+    fields (or a lone email field) and no password or code field, or when the
+    user picks "Fill identity" in an identity field's dropdown. Email fields
+    offer "Fill identity" first everywhere except as a login's username. The app lists Identity entries and
     replies `{"type":"fill",…,"identity":{"first_name","last_name","email","phone","street","city","postcode","region","country"}}`
     (present keys only). The page fills empty fields by `autocomplete` token,
     then by name/id/placeholder/label hints.

@@ -85,8 +85,10 @@ if (!globalThis.__p99) {
       if (!f) return { mode: null, hasPassword: false, role: null };
       const p = f.plan;
       const i = f.fields.findIndex(x => x.el === el);
-      const role = i === p.username ? "username" : p.passwords.includes(i) ? "password" : i === p.otp ? "otp" :
-        p.identity.some(x => x.i === i) ? "identity" : null;
+      // An email field fills from an identity, except the username of a login.
+      const email = i >= 0 && f.fields[i].type === "email" && p.mode !== "login" && p.mode !== "change";
+      const role = email ? "identity" : i === p.username ? "username" : p.passwords.includes(i) ? "password" :
+        i === p.otp ? "otp" : p.identity.some(x => x.i === i) ? "identity" : null;
       return { mode: p.mode === "change" ? "login" : p.mode, hasPassword: p.passwords.length > 0, role };
     },
     // force: "signup" (generate), "save" (save what was typed, password

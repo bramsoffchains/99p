@@ -99,7 +99,7 @@
     if (locked) return ask();
     const el = field;
     const { hasPassword, role } = __p99.roleOf(el);
-    if (role === "identity") return offer([IDENTITY, OPEN]);
+    if (role === "identity") return offer(hasPassword ? [IDENTITY, GENERATE, OPEN] : [IDENTITY, OPEN]);
     const r = (await send({ type: "p99_has_match" })) || {};
     if (field !== el) return;
     if (r.locked) { setLocked(true); return ask(); }

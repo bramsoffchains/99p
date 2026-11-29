@@ -37,7 +37,7 @@ const P99 = (() => {
       if (fresh.length) mode = "signup";
       else if (current.length) mode = "login";
       else if (otp.length) mode = "totp";
-      else if (identity.length >= 2) mode = "identity";
+      else if (identity.length >= 2 || (identity.length === 1 && identity[0].key === "email")) mode = "identity";
     }
     const pws = mode === "signup" ? [...current, ...fresh].sort((a, b) => a - b)
       : mode === "login" ? [...current, ...fresh].slice(0, 1) : mode === "change" ? current.slice(0, 1) : [];
