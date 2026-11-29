@@ -11,8 +11,13 @@ public protocol BridgeDelegate: AnyObject {
     /// The extension gave up on a request (timeout or tab closed).
     func bridge(cancel reqId: String)
     /// Toolbar dot and field dropdown: the logins for `host` (names and
-    /// usernames only). Answer no logins while locked.
-    func bridge(hasMatch host: String, reply: @escaping (_ logins: [LoginSummary], _ locked: Bool) -> Void)
+    /// usernames only) and all identities (names only, no username). Answer
+    /// none while locked.
+    func bridge(hasMatch host: String,
+                reply: @escaping (_ logins: [LoginSummary], _ identities: [LoginSummary], _ locked: Bool) -> Void)
+    /// The field menu's "Generate a strong password": a new password from the
+    /// app's generator settings (works while locked; nothing is saved).
+    func bridgeGeneratePassword() -> String?
 }
 
 /// Unix socket server for `99p-bridge` (SPEC §12.1): directory 0700,
@@ -127,13 +132,22 @@ public final class BridgeServer {
                 let reqId = msg["req_id"] as? String ?? ""
                 let host = FillRequest.normalise(msg["host"] as? String ?? "")
                 guard let delegate, !host.isEmpty, host.count <= 253 else {
-                    conn.send(["v": 1, "type": "has_match", "req_id": reqId, "match": false, "locked": true])
+                    conn.send(["v": 1, "type": "has_match", "req_id": reqId, "match": false, "locked": true,
+                               "logins": [], "identities": []])
                     continue
                 }
-                delegate.bridge(hasMatch: host) { [weak conn] logins, locked in
+                delegate.bridge(hasMatch: host) { [weak conn] logins, identities, locked in
                     let list = locked ? [] : Array(logins.prefix(20))
+                    let ids = locked ? [] : identities.prefix(20).map { ["id": $0.id, "name": $0.name] }
                     conn?.send(["v": 1, "type": "has_match", "req_id": reqId, "match": !list.isEmpty,
-                                "locked": locked, "logins": list.map(\.message)])
+                                "locked": locked, "logins": list.map(\.message), "identities": ids])
+                }
+            case "generate":
+                let reqId = msg["req_id"] as? String ?? ""
+                if let pw = delegate?.bridgeGeneratePassword() {
+                    conn.send(["v": 1, "type": "generate", "req_id": reqId, "password": pw])
+                } else {
+                    conn.send(["v": 1, "type": "error", "code": "unavailable", "req_id": reqId])
                 }
             case "cancel":
                 if let id = msg["req_id"] as? String { delegate?.bridge(cancel: id) }

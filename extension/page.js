@@ -1,104 +1,131 @@
 // Injected into the page's top frame (isolated world) by the service worker,
-// or loaded as an optional content script. Finds fields and fills them.
+// or loaded as an optional content script. Finds fields with Proton's
+// detection engine (vendor/autofill.js) and fills them.
 "use strict";
 
 if (!globalThis.__p99) {
-  const inputs = () => [...document.querySelectorAll("input")].filter(el =>
-    !["hidden", "submit", "button", "checkbox", "radio", "file", "image", "reset"].includes(el.type));
-  const describe = el => {
+  const visible = el => {
     const r = el.getBoundingClientRect();
     const st = getComputedStyle(el);
-    return {
-      type: el.type, autocomplete: el.autocomplete || el.getAttribute("autocomplete") || "",
-      name: el.name, id: el.id, value: el.type === "password" ? "" : el.value,
-      visible: r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none" && !el.disabled && !el.readOnly,
-    };
+    return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none" && !el.disabled && !el.readOnly;
   };
-  const set = (el, value) => {
-    // Use the native setter so frameworks (React etc.) notice the change.
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-    el.focus();
-    setter.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-
-  // Identity forms also use <select> (country, state) and <textarea> (street).
-  const formFields = () => [...inputs(), ...document.querySelectorAll("select, textarea")];
   const labelOf = el => (el.labels && el.labels[0] ? el.labels[0].textContent : "") || el.getAttribute("aria-label") || "";
-  const describeId = el => ({ ...describe(el), placeholder: el.placeholder || "", label: labelOf(el) });
-  const setSelect = (el, value) => {
-    const v = value.trim().toLowerCase();
-    const opt = [...el.options].find(o => o.value.toLowerCase() === v || o.text.trim().toLowerCase() === v);
-    if (!opt) return;
-    el.value = opt.value;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
   const setAny = (el, value) => {
-    if (el instanceof HTMLSelectElement) return setSelect(el, value);
-    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    el.focus();
-    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    if (el instanceof HTMLSelectElement) {
+      const v = value.trim().toLowerCase();
+      const opt = [...el.options].find(o => o.value.toLowerCase() === v || o.text.trim().toLowerCase() === v);
+      if (!opt) return;
+      el.value = opt.value;
+    } else {
+      // Use the native setter so frameworks (React etc.) notice the change.
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      el.focus();
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+    }
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-  const fillIdentity = id => {
-    const els = formFields();
-    for (const { i, key } of P99.identityFields(els.map(describeId))) {
-      const v = P99.identityValue(id, key);
-      if (v && !els[i].value) setAny(els[i], v);
-    }
   };
 
-  // Signup-or-login clues around the form that holds `el` (or the first
-  // password field), for P99.classify.
-  const context = el => {
-    const anchor = el || document.querySelector("input[type=password]");
-    const scope = (anchor && anchor.closest("form")) || document;
-    const text = nodes => [...nodes].slice(0, 20).map(n => n.value || n.textContent || "").join(" ").slice(0, 2000);
-    const others = [...scope.querySelectorAll("input, select")].filter(f => f.type !== "password" && f.type !== "hidden").slice(0, 40);
-    return {
-      buttons: text(scope.querySelectorAll("button, input[type=submit], [role=button]")),
-      headings: `${document.title} ${text(scope.querySelectorAll("h1, h2, legend"))} ${scope === document ? "" : text(document.querySelectorAll("h1"))}`,
-      path: location.pathname,
-      hints: others.map(f => `${f.name} ${f.id} ${f.autocomplete || ""} ${f.placeholder || ""} ${labelOf(f)}`),
-    };
+  // Detection runs again when the page has changed (fields added or
+  // removed) or after a second; hover and focus reuse the last result.
+  let last = null;
+  const stale = () => !last || Date.now() - last.at > 1000 ||
+    last.n !== document.querySelectorAll("input, select, textarea").length ||
+    last.forms.some(f => f.fields.some(x => !x.el.isConnected));
+  const detect = () => {
+    if (stale()) {
+      const n = document.querySelectorAll("input, select, textarea").length;
+      let forms = [];
+      try { forms = globalThis.P99Detect ? P99Detect.run() : []; } catch { /* never break the page */ }
+      last = { n, at: Date.now(), forms: forms.map(f => ({ ...f, plan: P99.plan(f) })) };
+    }
+    return last.forms;
+  };
+  const formOf = el => el && detect().find(f => f.fields.some(x => x.el === el));
+  // A visible password field the engine did not type still gets a login fill.
+  const bare = el => ({ form: el.form, type: "login", fields: [{ el, type: "password" }],
+    plan: { mode: "login", passwords: [0], otp: null, username: null, hiddenUsername: null, identity: [] } });
+  const looseForm = el => (el instanceof HTMLInputElement && el.type === "password" && visible(el) ? bare(el) : null);
+
+  // The form to fill: the one holding the focused field, else the first
+  // login, signup, change or code form, else an identity form.
+  let target = null;
+  const pick = () => {
+    const el = document.activeElement;
+    const own = formOf(el) || looseForm(el);
+    if (own && own.plan.mode) return own;
+    const forms = detect();
+    const pw = [...document.querySelectorAll("input[type=password]")].find(visible);
+    return forms.find(f => ["login", "signup", "change", "totp"].includes(f.plan.mode)) ||
+      forms.find(f => f.plan.mode === "identity") || (pw && bare(pw)) || null;
+  };
+  const els = (f, list) => list.map(i => f.fields[i].el);
+
+  // Identity fields of `f`: the engine's, then hints for the fields it left
+  // untyped in the same form (selects, textareas, address line 2...).
+  const identityTargets = f => {
+    const out = f.plan.identity.map(({ i, key }) => ({ el: f.fields[i].el, key }));
+    const typed = new Set(f.fields.map(x => x.el));
+    const scope = f.form || document;
+    for (const el of scope.querySelectorAll("input, select, textarea")) {
+      if (typed.has(el) || !visible(el)) continue;
+      if (["hidden", "submit", "button", "checkbox", "radio", "file", "image", "reset"].includes(el.type)) continue;
+      const key = P99.identityKey({ type: el.type, autocomplete: el.getAttribute("autocomplete") || "", name: el.name,
+        id: el.id, placeholder: el.placeholder || "", label: labelOf(el) });
+      if (key) out.push({ el, key });
+    }
+    return out;
   };
 
   globalThis.__p99 = {
-    // What the focused field is for: { mode, role: "username"|"password"|"otp"|null }.
+    // What the field is for: { mode, hasPassword, role: "username"|"password"|"otp"|"identity"|null }.
+    // A change-password form reads as a login (fill the current password).
     roleOf(el) {
-      const els = inputs();
-      const i = els.indexOf(el);
-      const c = P99.classify(els.map(describe), context(el));
-      const role = i < 0 ? null : i === c.username ? "username" : c.passwords.includes(i) ||
-        (el.type === "password" && c.mode !== "totp") ? "password" : i === c.otp ? "otp" : null;
-      return { mode: c.mode, unsure: c.unsure, hasPassword: c.passwords.length > 0, role };
+      const f = formOf(el) || looseForm(el);
+      if (!f) return { mode: null, hasPassword: false, role: null };
+      const p = f.plan;
+      const i = f.fields.findIndex(x => x.el === el);
+      // An email field fills from an identity, except the username of a login.
+      const email = i >= 0 && f.fields[i].type === "email" && p.mode !== "login" && p.mode !== "change";
+      const role = email ? "identity" : i === p.username ? "username" : p.passwords.includes(i) ? "password" :
+        i === p.otp ? "otp" : p.identity.some(x => x.i === i) ? "identity" : null;
+      return { mode: p.mode === "change" ? "login" : p.mode, hasPassword: p.passwords.length > 0, role };
     },
-    // force: "signup" (generate) or "save" (save what was typed, password included).
+    // force: "signup" (generate), "save" (save what was typed, password
+    // included) or "identity" (fill an identity).
     probe(force) {
-      const els = inputs();
-      const c = P99.classify(els.map(describe), context(document.activeElement instanceof HTMLInputElement ? document.activeElement : null));
+      target = pick();
+      const p = target ? target.plan : null;
+      const userEl = p && (p.username !== null ? target.fields[p.username].el : p.hiddenUsername !== null ? target.fields[p.hiddenUsername].el : null);
+      const username = userEl && userEl.value ? userEl.value : null;
       if (force === "save") {
-        const pw = c.passwords.map(i => els[i].value).find(Boolean) || null;
-        return { mode: "signup", username: c.usernameValue, password: pw };
+        const pw = p ? els(target, p.passwords).map(el => el.value).find(Boolean) || null : null;
+        return { mode: "signup", username, password: pw };
       }
-      if (force === "signup" && c.passwords.length) return { mode: "signup", username: c.usernameValue };
-      const mode = P99.isIdentityPage(formFields().map(describeId)) ? "identity" : c.mode;
-      return { mode, username: c.usernameValue };
+      if (force === "signup" && p && p.passwords.length && p.mode !== "change") return { mode: "signup", username };
+      if (force === "identity" && p && p.identity.length) return { mode: "identity", username: null };
+      const mode = !p || !p.mode || p.mode === "change" ? "login" : p.mode;
+      return { mode, username: mode === "identity" ? null : username };
     },
-    // creds: { username, password, totp, identity }. Fills only if we are still on `origin`.
+    // creds: { username, password, totp, identity, signup }. Fills only if we are still on `origin`.
     fill(creds, origin) {
       if (location.origin !== origin) return false;
-      if (creds.identity) { fillIdentity(creds.identity); return true; }
-      const els = inputs();
-      const c = P99.classify(els.map(describe), context(null));
-      if (creds.username && c.username !== null && !els[c.username].value) set(els[c.username], creds.username);
-      // A signup the user asked for fills every visible password field.
-      const pws = creds.signup ? els.map((el, i) => i).filter(i => els[i].type === "password" && describe(els[i]).visible) : c.passwords;
-      if (creds.password) for (const i of pws) set(els[i], creds.password);
-      if (creds.totp && c.otp !== null) set(els[c.otp], creds.totp);
+      const f = target && target.fields.every(x => x.el.isConnected) ? target : pick();
+      target = null;
+      if (!f) return true;
+      const p = f.plan;
+      if (creds.identity) {
+        for (const { el, key } of identityTargets(f)) {
+          const v = P99.identityValue(creds.identity, key);
+          if (v && !el.value) setAny(el, v);
+        }
+        return true;
+      }
+      if (creds.username && p.username !== null && !f.fields[p.username].el.value) setAny(f.fields[p.username].el, creds.username);
+      // A signup fills every password field of the form (password and confirmation).
+      const all = f.fields.map((x, i) => i).filter(i => ["password", "new-password"].includes(f.fields[i].type));
+      if (creds.password) for (const el of els(f, creds.signup ? all : p.passwords)) setAny(el, creds.password);
+      if (creds.totp && p.otp !== null) setAny(f.fields[p.otp].el, creds.totp);
       return true;
     },
   };

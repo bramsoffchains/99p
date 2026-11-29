@@ -19,8 +19,8 @@ function startFakeApp(path, answer) {
         const msg = JSON.parse(buf.subarray(4, 4 + n).toString());
         buf = buf.subarray(4 + n);
         seen.push(msg);
-        const reply = answer(msg);
-        if (reply) sock.write(frame(reply));
+        const reply = answer(msg); // one reply, or several in order
+        for (const r of [].concat(reply || [])) sock.write(frame(r));
       }
     });
   });

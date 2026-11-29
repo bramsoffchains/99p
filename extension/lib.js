@@ -15,64 +15,41 @@ const P99 = (() => {
     return { host, origin: u.origin };
   }
 
-  const SIGNUP_WORDS = /sign.?up|register|create.{0,12}account|join|get started|new account|s.inscrire|inscription|cr[ée]er/;
-  const LOGIN_WORDS = /log.?in|sign.?in|se connecter|connexion|forgot|welcome back/;
-
-  // Signup vs login score from everything but the password fields' count and
-  // autocomplete (classify adds those). ctx (all optional, from the page):
-  // { buttons: submit/button text near the form, headings: h1/h2/legend/title
-  // text, path: location.pathname, hints: ["name id autocomplete placeholder
-  // label"] of the form's other fields and checkboxes }.
-  function contextScore(ctx = {}) {
-    let s = 0;
-    const lc = v => (v || "").toLowerCase();
-    const buttons = lc(ctx.buttons), headings = lc(ctx.headings), path = lc(ctx.path);
-    if (SIGNUP_WORDS.test(buttons)) s += 2;
-    if (LOGIN_WORDS.test(buttons)) s -= 2;
-    if (SIGNUP_WORDS.test(headings)) s += 1;
-    if (LOGIN_WORDS.test(headings)) s -= 1;
-    if (/sign.?up|register|join|create|onboard/.test(path)) s += 1;
-    if (/log.?in|sign.?in|auth|session/.test(path)) s -= 1;
-    const hints = (ctx.hints || []).map(lc);
-    if (hints.some(h => /given-name|family-name|first.?name|last.?name|full.?name|\bname\b/.test(h))) s += 1;
-    if (hints.some(h => /bday|birth|date.?of.?birth|\bdob\b/.test(h))) s += 1;
-    if (hints.some(h => /terms|agree|\btos\b|privacy|conditions/.test(h))) s += 1;
-    return s;
-  }
-
-  // fields: [{ type, autocomplete, name, id, visible, value }] from the page.
-  // Returns the fill mode and the indexes of the fields to fill. `unsure`
-  // means the page could be either a login or a signup (offer both).
-  function classify(fields, ctx) {
-    const vis = fields.map((f, i) => ({ ...f, i })).filter(f => f.visible);
-    const ac = f => (f.autocomplete || "").toLowerCase();
-    const hint = f => `${f.name || ""} ${f.id || ""}`.toLowerCase();
-    const isOtp = f => ac(f).includes("one-time-code") ||
-      (f.type !== "password" && /\b(otp|totp|2fa|mfa)\b|one.?time|verification.?code|auth.?code/.test(hint(f)));
-    const passwords = vis.filter(f => f.type === "password");
-    const otp = vis.filter(f => !passwords.includes(f) && isOtp(f));
-    const hasCurrent = passwords.some(f => ac(f).includes("current-password"));
-    let score = contextScore(ctx);
-    if (passwords.some(f => ac(f).includes("new-password"))) score += 5;
-    if (hasCurrent) score -= 5;
-    if (passwords.length >= 2 && !hasCurrent) score += 3;
-    if (passwords.length === 1) score -= 1;
-    const userish = f => ["text", "email", "tel", ""].includes(f.type || "") && !isOtp(f) &&
-      (/username|email/.test(ac(f)) || /user|email|login|account|identifier/.test(hint(f)));
-    const firstPw = passwords.length ? passwords[0].i : Infinity;
-    const users = vis.filter(f => userish(f) && f.i < firstPw);
-    const user = users.length ? users[users.length - 1] : null;
-
-    let mode = "login";
-    if (passwords.length === 0 && otp.length > 0) mode = "totp";
-    else if (score >= 2) mode = "signup";
+  // What to do with one form found by Proton's detection (vendor/autofill.js).
+  // form: { type: "login"|"register"|"password-change"|"recovery"|"noop",
+  // fields: [{ type, sub }] in DOM order }. Returns the fill mode ("login",
+  // "signup", "change", "totp", "identity" or null) and field indexes.
+  function plan(form) {
+    const idx = pred => form.fields.map((f, i) => (pred(f) ? i : -1)).filter(i => i >= 0);
+    const current = idx(f => f.type === "password");
+    const fresh = idx(f => f.type === "new-password");
+    const otp = idx(f => f.type === "otp");
+    const users = idx(f => f.type === "username" || f.type === "email");
+    const hidden = idx(f => f.type === "username-hidden");
+    const identity = form.fields.map((f, i) => ({ i, key: f.type === "email" ? "email" : SUB_KEYS[f.sub] }))
+      .filter(x => x.key);
+    let mode = null;
+    if (form.type === "register") mode = "signup";
+    else if (form.type === "password-change") mode = "change";
+    else if (form.type === "login") mode = "login";
+    else if (form.type === "noop") {
+      // Fields outside a recognised form: go by what they are.
+      if (fresh.length) mode = "signup";
+      else if (current.length) mode = "login";
+      else if (otp.length) mode = "totp";
+      else if (identity.length >= 2 || (identity.length === 1 && identity[0].key === "email")) mode = "identity";
+    }
+    const pws = mode === "signup" ? [...current, ...fresh].sort((a, b) => a - b)
+      : mode === "login" ? [...current, ...fresh].slice(0, 1) : mode === "change" ? current.slice(0, 1) : [];
+    // The username is the last one before the password (login), else the first.
+    const before = users.filter(i => !pws.length || i < pws[0]);
+    let user = null;
+    if (mode === "signup") user = users.length ? users[0] : null;
+    else if (mode === "login" || mode === "change") user = before.length ? before[before.length - 1] : users.length ? users[0] : null;
     return {
-      mode,
-      unsure: mode === "login" && passwords.length > 0 && score > -2,
-      username: user ? user.i : null,
-      usernameValue: user && user.value ? user.value : null,
-      passwords: (mode === "signup" ? passwords : passwords.slice(0, 1)).map(f => f.i),
-      otp: otp.length ? otp[0].i : null,
+      mode, passwords: pws, otp: otp.length ? otp[0] : null,
+      username: user, hiddenUsername: user === null && mode && hidden.length ? hidden[0] : null,
+      identity,
     };
   }
 
@@ -85,7 +62,15 @@ const P99 = (() => {
     "address-level2": "city", "postal-code": "postcode", "address-level1": "region",
     "country": "country", "country-name": "country",
   };
-  // Fallback: name/id/placeholder/label hints, most specific first.
+  // Proton identity field subtypes to identity keys.
+  const SUB_KEYS = {
+    "id:fullname": "name", "id:firstname": "given", "id:lastname": "family", "id:email": "email",
+    "id:tel": "tel", "id:address": "street", "id:city": "city", "id:zipcode": "postcode",
+    "id:state": "region", "id:country": "country",
+  };
+  // Fallback for the fields Proton does not type (select, textarea, address
+  // line 2, placeholder-only labels): name/id/placeholder/label hints, most
+  // specific first.
   const HINTS = [
     ["email", /e-?mail/],
     ["given", /first.?name|given.?name|fname|prenom|vorname/],
@@ -112,18 +97,6 @@ const P99 = (() => {
     const h = [f.name, f.id, f.placeholder, f.label].map(x => (x || "").toLowerCase().trim());
     for (const [key, re] of HINTS) if (h.some(x => re.test(x))) return key;
     return null;
-  }
-
-  // Indexes and keys of the visible identity fields.
-  function identityFields(fields) {
-    return fields.map((f, i) => ({ i, key: f.visible ? identityKey(f) : null })).filter(x => x.key);
-  }
-
-  // A page with no password or code field but at least two identity fields
-  // (e.g. a checkout or contact form) asks for an identity.
-  function isIdentityPage(fields) {
-    const c = classify(fields);
-    return c.passwords.length === 0 && c.otp === null && identityFields(fields).length >= 2;
   }
 
   // id: { first_name, last_name, email, phone, street, city, postcode, region, country }.
@@ -158,6 +131,14 @@ const P99 = (() => {
     return m;
   }
 
+  // Create Login's password changed before "Fill & Save": the new password,
+  // only for this request and host.
+  function acceptPreview(msg, reqId, host) {
+    const ok = msg && msg.v === 1 && msg.type === "fill_preview" && msg.req_id === reqId && msg.host === host &&
+      typeof msg.password === "string" && msg.password && msg.password.length <= 1024;
+    return ok ? msg.password : null;
+  }
+
   // A reply is only used if it answers this request for this host.
   function acceptFill(reply, reqId, host) {
     return !!reply && reply.v === 1 && reply.type === "fill" && reply.req_id === reqId && reply.host === host;
@@ -175,14 +156,30 @@ const P99 = (() => {
   // logins: names and usernames only (no secrets), for the field dropdown.
   function acceptHasMatch(reply, reqId) {
     if (!reply || reply.v !== 1 || reply.type !== "has_match" || reply.req_id !== reqId) {
-      return { match: false, locked: false, ok: false, logins: [] };
+      return { match: false, locked: false, ok: false, logins: [], identities: [] };
     }
     const str = (v, n) => typeof v === "string" && v ? v.slice(0, n) : null;
     const logins = (Array.isArray(reply.logins) ? reply.logins : [])
       .filter(l => l && isEntryId(l.id) && str(l.name, 200))
       .slice(0, MAX_LOGINS)
       .map(l => ({ id: l.id, name: str(l.name, 200), username: str(l.username, 200) }));
-    return { match: reply.match === true, locked: reply.locked === true, ok: true, logins };
+    // identities: names only (the full name), for identity fields.
+    const identities = (Array.isArray(reply.identities) ? reply.identities : [])
+      .filter(l => l && isEntryId(l.id) && str(l.name, 200))
+      .slice(0, MAX_LOGINS)
+      .map(l => ({ id: l.id, name: str(l.name, 200) }));
+    return { match: reply.match === true, locked: reply.locked === true, ok: true, logins, identities };
+  }
+
+  // "Generate a strong password": the app generates it with its own
+  // generator settings; the reply must answer this request.
+  function generateRequest(reqId) {
+    return { v: 1, type: "generate", req_id: reqId };
+  }
+  function acceptGenerate(reply, reqId) {
+    const ok = reply && reply.v === 1 && reply.type === "generate" && reply.req_id === reqId &&
+      typeof reply.password === "string" && reply.password && reply.password.length <= 1024;
+    return ok ? reply.password : null;
   }
 
   function base64(bytes) {
@@ -200,8 +197,8 @@ const P99 = (() => {
     return dv.getUint32(16) === 32 && dv.getUint32(20) === 32;
   }
 
-  return { siteFromUrl, classify, contextScore, identityKey, identityFields, isIdentityPage, identityValue, fillRequest, acceptFill,
-    hasMatchRequest, acceptHasMatch, isEntryId, base64, isFaviconPng, MAX_FAVICON };
+  return { siteFromUrl, plan, identityKey, identityValue, fillRequest, acceptFill, acceptPreview,
+    hasMatchRequest, acceptHasMatch, isEntryId, generateRequest, acceptGenerate, base64, isFaviconPng, MAX_FAVICON };
 })();
 
 if (typeof module !== "undefined") module.exports = P99;

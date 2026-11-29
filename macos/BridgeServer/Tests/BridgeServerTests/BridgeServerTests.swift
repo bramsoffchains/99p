@@ -11,9 +11,11 @@ final class FakeApp: BridgeDelegate {
         reply(.fill(username: "alice", password: "hunter2", totp: nil))
     }
     func bridge(cancel reqId: String) { cancelled.append(reqId) }
-    func bridge(hasMatch host: String, reply: @escaping ([LoginSummary], Bool) -> Void) {
+    func bridgeGeneratePassword() -> String? { "Gen-from-app-1" }
+    func bridge(hasMatch host: String, reply: @escaping ([LoginSummary], [LoginSummary], Bool) -> Void) {
         reply(host == "github.com" ? [LoginSummary(id: "7", name: "GitHub", username: "alice"),
-                                      LoginSummary(id: "9", name: "GitHub work", username: nil)] : [], false)
+                                      LoginSummary(id: "9", name: "GitHub work", username: nil)] : [],
+              [LoginSummary(id: "12", name: "Ada Lovelace", username: "ignored")], false)
     }
 }
 
@@ -95,6 +97,10 @@ final class Client {
         let idReply = FillReply.identity(["email": "a@b.c"]).message(for: FillRequest(idMode)!)
         XCTAssertEqual(idReply["type"] as? String, "fill")
         XCTAssertEqual((idReply["identity"] as? [String: String])?["email"], "a@b.c")
+        let preview = FillReply.preview(password: "Pw-2").message(for: FillRequest(base)!)
+        XCTAssertEqual(preview["type"] as? String, "fill_preview")
+        XCTAssertEqual(preview["password"] as? String, "Pw-2")
+        XCTAssertNotNil(preview["host"])
         var badMode = base; badMode["mode"] = "steal"
         XCTAssertNil(FillRequest(badMode))
         var badScheme = base; badScheme["origin"] = "file:///etc"
@@ -165,6 +171,15 @@ final class Client {
         XCTAssertEqual(logins.first?["username"] as? String, "alice")
         XCTAssertNil(logins.last?["username"])
         XCTAssertEqual(logins.first?["id"] as? String, "7")
+        let ids = m1["identities"] as? [[String: Any]] ?? []
+        XCTAssertEqual(ids.map { $0["name"] as? String }, ["Ada Lovelace"])
+        XCTAssertEqual(ids.first?["id"] as? String, "12")
+        XCTAssertNil(ids.first?["username"])
+        try c.send(["v": 1, "type": "generate", "req_id": "g1"])
+        let g1 = try c.receive()
+        XCTAssertEqual(g1["type"] as? String, "generate")
+        XCTAssertEqual(g1["req_id"] as? String, "g1")
+        XCTAssertEqual(g1["password"] as? String, "Gen-from-app-1")
         try c.send(["v": 1, "type": "has_match", "req_id": "m2", "host": "example.com"])
         XCTAssertEqual(try c.receive()["match"] as? Bool, false)
 

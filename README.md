@@ -135,7 +135,7 @@ crates/
   bridge/   99p-bridge: Chrome native messaging host <-> app socket
 macos/      the menu bar app (Swift package); BridgeServer/ is the app-side
             socket server for the browser bridge
-extension/  Chrome MV3 extension, vanilla JS, no dependencies
+extension/  Chrome MV3 extension, vanilla JS, no npm dependencies (vendors Proton's field detection)
 docs/       SPEC.md: format, crypto, protocol and threat model
 scripts/    checks (run locally and in CI)
 ```
@@ -164,4 +164,7 @@ tag builds the app and the extension and publishes a release. See
 MIT, see [`LICENSE`](LICENSE). The bundled EFF Large Wordlist
 (`crates/core/data/eff_large_wordlist.txt`) is by the Electronic Frontier
 Foundation under CC BY 3.0 US, see [`crates/core/data/README.md`](crates/core/data/README.md).
+The extension's field detection (`extension/vendor/autofill.js`) is Proton
+Pass's engine, based on Mozilla Fathom, under MPL-2.0, see
+[`extension/vendor/README.md`](extension/vendor/README.md).
 YubiKey is a trademark of Yubico AB; this project is not affiliated with Yubico.

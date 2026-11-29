@@ -9,6 +9,7 @@ const MATCH_TIMEOUT_MS = 8000; // the bridge may launch the app first
 
 let port = null;
 const pending = new Map(); // req_id -> { resolve, timer }
+const previews = new Map(); // req_id -> fn(msg): fill_preview for a pending signup
 
 function settle(reqId, reply) {
   const p = pending.get(reqId);
@@ -22,7 +23,8 @@ function getPort() {
   if (port) return port;
   port = chrome.runtime.connectNative(HOST_NAME);
   port.onMessage.addListener(msg => {
-    if (msg && typeof msg.req_id === "string") settle(msg.req_id, msg);
+    if (msg && msg.type === "fill_preview") { const f = previews.get(msg.req_id); if (f) f(msg); }
+    else if (msg && typeof msg.req_id === "string") settle(msg.req_id, msg);
     else if (msg && msg.type === "error") for (const id of [...pending.keys()]) settle(id, msg);
   });
   port.onDisconnect.addListener(() => {
@@ -62,22 +64,48 @@ async function favicon(pageUrl) {
 
 async function inject(tabId, func, args = []) {
   const target = { tabId, frameIds: [0] };
-  await chrome.scripting.executeScript({ target, files: ["lib.js", "page.js"] });
+  await chrome.scripting.executeScript({ target, files: ["vendor/autofill.js", "lib.js", "page.js"] });
   const [res] = await chrome.scripting.executeScript({ target, func, args });
   return res && res.result;
 }
 
 const busy = new Set(); // one request per tab at a time
 
-// force: undefined, "signup" (field menu: generate) or "save" (save typed login).
+// force: undefined, "signup" (field menu: generate), "save" (save typed login) or "identity".
 async function startFill(tab, entryId, force) {
   const site = tab && P99.siteFromUrl(tab.url);
   if (!site || busy.has(tab.id)) return;
   busy.add(tab.id);
+  let previewId = null;
   try {
+    // Generate: the app makes a password with its generator settings; fill
+    // it into the page now, then hand it to Create Login like "Save new
+    // login" (it saves that exact password). Without an answer the app's
+    // Create Login generates one as before.
+    if (force === "signup") {
+      const genId = crypto.randomUUID();
+      const r = await request(P99.generateRequest(genId), MATCH_TIMEOUT_MS);
+      let pw = P99.acceptGenerate(r, genId);
+      if (r) r.password = null;
+      if (pw) {
+        try { await inject(tab.id, (c, o) => __p99.fill(c, o), [{ password: pw, signup: true }, site.origin]); } catch { /* no access */ }
+        force = "save";
+      }
+      pw = null;
+    }
     let probe = { mode: "login", username: null };
     try { probe = (await inject(tab.id, f => __p99.probe(f), [force || null])) || probe; } catch { /* no access: still ask */ }
     const reqId = crypto.randomUUID();
+    // Regenerated (or edited) in Create Login: mirror it into the page now.
+    if (probe.mode === "signup") {
+      previewId = reqId;
+      previews.set(reqId, msg => {
+        let pw = P99.acceptPreview(msg, reqId, site.host);
+        msg.password = null;
+        if (pw) inject(tab.id, (c, o) => __p99.fill(c, o), [{ password: pw, signup: true }, site.origin]).catch(() => {});
+        pw = null;
+      });
+    }
     const reply = await request(P99.fillRequest(reqId, probe.mode, site, probe.username, await favicon(tab.url), entryId, probe.password));
     probe.password = null;
     if (!P99.acceptFill(reply, reqId, site.host)) {
@@ -94,6 +122,7 @@ async function startFill(tab, entryId, force) {
     }
     reply.password = reply.totp = reply.username = reply.identity = null; // drop our references
   } finally {
+    if (previewId) previews.delete(previewId);
     busy.delete(tab.id);
     checkTab(tab.id, true); // a signup may have just saved a login
   }
@@ -177,10 +206,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0 || !msg) return;
   if (msg.type === "p99_fill") {
     startFill(sender.tab, P99.isEntryId(msg.entry_id) ? msg.entry_id : undefined,
-      ["signup", "save"].includes(msg.mode) ? msg.mode : undefined);
+      ["signup", "save", "identity"].includes(msg.mode) ? msg.mode : undefined);
   }
   if (msg.type === "p99_has_match") {
-    checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [] }));
+    checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [], identities: r.identities || [] }));
     return true;
   }
 });

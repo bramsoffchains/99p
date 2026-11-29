@@ -1,6 +1,8 @@
 // Content script (top frame of every page): the 99passwords icon in login
-// fields, a dropdown under the field (the site's saved logins by name and
-// username, or "generate and save" on signup forms), and Cmd+\ inside pages.
+// and identity fields, a dropdown under the field (the site's saved logins by
+// name and username, "generate and save" on signup forms, or the identities by
+// full name),
+// and Cmd+\ inside pages.
 // It never sees passwords: picking a login asks the service worker to fill it.
 "use strict";
 
@@ -97,22 +99,29 @@
     if (!e.isTrusted || !field) return;
     if (locked) return ask();
     const el = field;
-    const { hasPassword } = __p99.roleOf(el);
+    const { hasPassword, role } = __p99.roleOf(el);
     const r = (await send({ type: "p99_has_match" })) || {};
     if (field !== el) return;
-    if (r.locked) { setLocked(true); return ask(); }
+    if (r.locked) { setLocked(true); return ask(undefined, role === "identity" ? "identity" : undefined); }
     dismissed = false;
+    if (role === "identity") {
+      const rows = identityRows(r);
+      return offer([...(rows.length ? rows : [IDENTITY]), ...(hasPassword ? [GENERATE] : []), OPEN]);
+    }
     const rows = loginRows(r);
     if (hasPassword) {
       rows.push(GENERATE);
       rows.push({ title: "Save new login", detail: "Save what you typed in 99passwords", mode: "save" });
     }
-    rows.push({ title: "Open 99passwords", detail: "Search all your items" });
+    rows.push(OPEN);
     offer(rows);
   });
 
+  const OPEN = { title: "Open 99passwords", detail: "Search all your items" };
+  const IDENTITY = { title: "Fill identity", detail: "Pick an identity in 99passwords", mode: "identity" };
   const GENERATE = { title: "Generate a strong password", detail: "Fill it in and save this login in 99passwords", mode: "signup" };
   const loginRows = r => (r.logins || []).map(l => ({ title: l.name, detail: l.username || "No username", entryId: l.id }));
+  const identityRows = r => (r.identities || []).map(l => ({ title: l.name, detail: "Identity", entryId: l.id, mode: "identity" }));
 
   let field = null;
   let dismissed = false; // Escape hides the dropdown for this page
@@ -173,7 +182,7 @@
   document.addEventListener("focusin", async e => {
     const el = e.target;
     if (!(el instanceof HTMLInputElement) || !globalThis.__p99) return;
-    const { mode, unsure, hasPassword, role } = __p99.roleOf(el);
+    const { mode, role } = __p99.roleOf(el);
     if (!role) return;
     field = el;
     if (!host.isConnected) document.documentElement.append(host);
@@ -183,17 +192,18 @@
     const match = send({ type: "p99_has_match" });
     match.then(r => { if (field === el && r) setLocked(!!r.locked); });
     if (dismissed) return;
-    if (mode === "signup" && role !== "otp") return offer([GENERATE]);
-    if (mode !== "login") return;
+    if (mode === "signup" && role !== "otp" && role !== "identity") return offer([GENERATE]);
+    if (mode !== "login" && role !== "identity") return;
     const r = await match;
     if (field !== el || !r) return;
-    // Could be a login or a signup page: offer both.
-    const extra = unsure && hasPassword ? [GENERATE] : [];
-    if (r.logins && r.logins.length) {
-      offer([...loginRows(r), ...extra]);
-    } else if (r.match) offer([{ title: `Fill login for ${location.hostname}`, detail: "From 99passwords", login: true }, ...extra]);
+    if (role === "identity") {
+      if (r.locked) return offer([{ title: "Unlock 99passwords to fill", detail: "Your vault is locked", mode: "identity" }]);
+      const rows = identityRows(r);
+      return offer(rows.length ? rows : [IDENTITY]);
+    }
+    if (r.logins && r.logins.length) offer(loginRows(r));
+    else if (r.match) offer([{ title: `Fill login for ${location.hostname}`, detail: "From 99passwords", login: true }]);
     else if (r.locked) offer([{ title: "Unlock 99passwords to fill", detail: "Your vault is locked" }]);
-    else if (extra.length) offer(extra);
   }, true);
   document.addEventListener("focusout", e => { if (e.target === field) hide(); }, true);
   addEventListener("resize", place);
