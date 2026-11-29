@@ -192,6 +192,7 @@ async function main() {
     assert.strictEqual(await page.inputValue("select"), "GB");
     await clickIcon("/signup", "input[type=password]", ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"]);
     await page.waitForFunction(() => document.querySelector("input[type=password]").value === "Gen-from-app-1");
+    await page.waitForTimeout(500); // the page has it before the app answers; let that request finish
 
     // Locked: the icon becomes a padlock + logo pill; one click starts the
     // unlock (a plain fill request; the app shows its panel), no menu.
