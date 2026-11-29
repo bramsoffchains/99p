@@ -1,6 +1,6 @@
 [package]
 name = "p99-ffi"
-description = "Plain C ABI over p99-core for the SwiftUI app"
+description = "Plain C ABI over p99-core for the macOS and Windows apps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [lib]
-crate-type = ["staticlib"]
+# Windows builds a DLL from the same crate: cargo rustc -p p99-ffi --crate-type cdylib`n# (a cdylib here would make the macOS linker pick a dylib over libp99_ffi.a).`ncrate-type = ["staticlib"]
 
 [dependencies]
 p99-core.workspace = true
@@ -20,5 +20,5 @@ hmac = "0.13.0"
 sha2 = { version = "0.11.2", default-features = false }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 p99-pcsc.workspace = true

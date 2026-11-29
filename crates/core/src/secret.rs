@@ -8,6 +8,14 @@ unsafe extern "C" {
     fn munlock(addr: *const core::ffi::c_void, len: usize) -> i32;
 }
 
+// Windows: VirtualLock / VirtualUnlock in kernel32 (non-zero on success).
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn VirtualLock(addr: *const core::ffi::c_void, len: usize) -> i32;
+    fn VirtualUnlock(addr: *const core::ffi::c_void, len: usize) -> i32;
+}
+
 /// Fixed-size secret. The buffer never reallocates, so the locked pages stay valid.
 pub struct SecretBytes {
     buf: Box<[u8]>,
@@ -50,7 +58,13 @@ fn lock(buf: &[u8]) -> bool {
     !buf.is_empty() && unsafe { mlock(buf.as_ptr().cast(), buf.len()) } == 0
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn lock(buf: &[u8]) -> bool {
+    // SAFETY: the pointer and length describe a live allocation owned by the caller.
+    !buf.is_empty() && unsafe { VirtualLock(buf.as_ptr().cast(), buf.len()) } != 0
+}
+
+#[cfg(not(any(unix, windows)))]
 fn lock(_: &[u8]) -> bool {
     false
 }
@@ -68,6 +82,11 @@ impl Drop for SecretBytes {
         if self.locked {
             // SAFETY: same allocation that was locked in `new`.
             unsafe { munlock(self.buf.as_ptr().cast(), self.buf.len()) };
+        }
+        #[cfg(windows)]
+        if self.locked {
+            // SAFETY: same allocation that was locked in `new`.
+            unsafe { VirtualUnlock(self.buf.as_ptr().cast(), self.buf.len()) };
         }
     }
 }

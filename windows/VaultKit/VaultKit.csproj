@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- C# wrapper over the C ABI (crates/ffi/include/p99.h) and the app side
+       of the browser bridge. No NuGet packages. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>NinetyNine.VaultKit</RootNamespace>
+    <Version>0.1.3</Version>
+  </PropertyGroup>
+</Project>

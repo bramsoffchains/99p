@@ -1,6 +1,7 @@
-//! macOS PC/SC transport (workstream C, SPEC §7.5).
+//! PC/SC transport (workstream C, SPEC §7.5): `PCSC.framework` on macOS,
+//! `winscard.dll` on Windows.
 //!
-//! Links `PCSC.framework` directly through hand-declared externs (no `pcsc`
+//! Links the system library directly through hand-declared externs (no `pcsc`
 //! crate, no build script) and provides:
 //! - [`yubikey_readers`]: reader enumeration filtered to YubiKeys,
 //! - [`PcscCard`]: `p99_core::SmartCard` over T=1 in shared mode, with
@@ -9,20 +10,24 @@
 //!   once when the YubiKey goes away.
 //!
 //! The pure helpers (reader-list parsing, filtering, status classification)
-//! build and are tested on every platform; the FFI part is macOS only.
+//! build and are tested on every platform; the FFI part is macOS and Windows
+//! only.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
-// The status helpers are only called by the macOS module (and tests).
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// The status helpers are only called by the PC/SC module (and tests).
+#![cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 
 mod util;
 
 pub use util::{PcscError, is_yubikey_reader, parse_reader_list};
 
-#[cfg(target_os = "macos")]
-mod macos;
+#[cfg(any(target_os = "macos", windows))]
+mod scard;
 #[cfg(target_os = "macos")]
 mod sys;
+#[cfg(windows)]
+#[path = "sys_windows.rs"]
+mod sys;
 
-#[cfg(target_os = "macos")]
-pub use macos::{PcscCard, RemovalWatcher, yubikey_readers};
+#[cfg(any(target_os = "macos", windows))]
+pub use scard::{PcscCard, RemovalWatcher, yubikey_readers};

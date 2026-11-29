@@ -1,0 +1,264 @@
+// Small builders for the panel's controls, so the views read top to bottom.
+// Brand colours match macos/.../Design.swift.
+
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace NinetyNine.App;
+
+public static class Ui
+{
+    public static readonly Brush Navy = Freeze(new SolidColorBrush(Color.FromRgb(13, 28, 74)));
+    public static readonly Brush Gold = Freeze(new SolidColorBrush(Color.FromRgb(250, 189, 0)));
+    public static readonly Brush Label = Freeze(new SolidColorBrush(Color.FromRgb(41, 69, 158)));
+    public static readonly Brush Muted = Freeze(new SolidColorBrush(Color.FromRgb(110, 110, 120)));
+    public static readonly Brush Faint = Freeze(new SolidColorBrush(Color.FromRgb(244, 244, 246)));
+    public static readonly Brush Line = Freeze(new SolidColorBrush(Color.FromRgb(225, 225, 230)));
+    public static readonly Brush Danger = Freeze(new SolidColorBrush(Color.FromRgb(200, 40, 40)));
+    public static readonly Brush Warn = Freeze(new SolidColorBrush(Color.FromRgb(214, 120, 0)));
+    public static readonly Brush Ok = Freeze(new SolidColorBrush(Color.FromRgb(30, 140, 70)));
+    public static readonly FontFamily Mono = new("Cascadia Mono, Consolas");
+
+    static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+
+    public static TextBlock Text(string s, double size = 13, bool bold = false, Brush? color = null, bool wrap = true) => new()
+    {
+        Text = s,
+        FontSize = size,
+        FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+        Foreground = color ?? Brushes.Black,
+        TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+        TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
+    };
+
+    public static TextBlock Small(string s, Brush? color = null) => Text(s, 12, color: color ?? Muted);
+
+    public static StackPanel Stack(double gap, params UIElement[] children)
+    {
+        var p = new StackPanel();
+        foreach (var c in children)
+        {
+            if (c is FrameworkElement fe && p.Children.Count > 0) fe.Margin = new Thickness(fe.Margin.Left, fe.Margin.Top + gap, fe.Margin.Right, fe.Margin.Bottom);
+            p.Children.Add(c);
+        }
+        return p;
+    }
+
+    public static StackPanel Row(double gap, params UIElement[] children)
+    {
+        var p = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var c in children)
+        {
+            if (c is FrameworkElement fe && p.Children.Count > 0) fe.Margin = new Thickness(fe.Margin.Left + gap, fe.Margin.Top, fe.Margin.Right, fe.Margin.Bottom);
+            p.Children.Add(c);
+        }
+        return p;
+    }
+
+    /// Pill button: gold and bold when prominent, grey otherwise.
+    public static Button Button(string title, Action onClick, bool prominent = true, bool full = false)
+    {
+        var b = new Button
+        {
+            Content = title,
+            Padding = new Thickness(14, 6, 14, 6),
+            FontSize = 13,
+            FontWeight = prominent ? FontWeights.SemiBold : FontWeights.Normal,
+            Background = prominent ? Gold : Faint,
+            Foreground = prominent ? Navy : Brushes.Black,
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Hand,
+            HorizontalAlignment = full ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
+            Template = PillTemplate(),
+        };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    /// A small text button without a background (icons are glyphs from Segoe Fluent / MDL2).
+    public static Button Icon(string glyph, string tip, Action onClick, double size = 14)
+    {
+        var b = new Button
+        {
+            Content = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = size, Foreground = Label },
+            ToolTip = tip,
+            Padding = new Thickness(6, 4, 6, 4),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            Template = PillTemplate(),
+        };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    static ControlTemplate? pill;
+
+    static ControlTemplate PillTemplate()
+    {
+        if (pill != null) return pill;
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        border.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        content.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(content);
+        var t = new ControlTemplate(typeof(Button)) { VisualTree = border };
+        var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
+        disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.45));
+        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(UIElement.OpacityProperty, 0.85));
+        t.Triggers.Add(disabled);
+        t.Triggers.Add(hover);
+        return pill = t;
+    }
+
+    public static TextBox Field(string value = "", string? hint = null, bool mono = false)
+    {
+        var t = new TextBox
+        {
+            Text = value,
+            FontSize = 14,
+            Padding = new Thickness(6, 5, 6, 5),
+            BorderBrush = Line,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        if (mono) t.FontFamily = Mono;
+        if (hint != null) Hint(t, hint);
+        return t;
+    }
+
+    public static PasswordBox Secret(string? hint = null)
+    {
+        var p = new PasswordBox { FontSize = 14, Padding = new Thickness(6, 5, 6, 5), BorderBrush = Line, VerticalContentAlignment = VerticalAlignment.Center };
+        if (hint != null) p.ToolTip = hint;
+        return p;
+    }
+
+    /// Grey placeholder text while a text box is empty.
+    public static void Hint(TextBox t, string hint)
+    {
+        var brush = new VisualBrush
+        {
+            Stretch = Stretch.None,
+            AlignmentX = AlignmentX.Left,
+            AlignmentY = AlignmentY.Center,
+            // White behind the hint, wider and taller than any field (clipped).
+            Visual = new Border
+            {
+                Background = Brushes.White, Width = 2000, Height = 200, Padding = new Thickness(8, 0, 0, 0),
+                Child = new TextBlock { Text = hint, Foreground = Brushes.Gray, FontSize = t.FontSize, VerticalAlignment = VerticalAlignment.Center },
+            },
+        };
+        void Update() => t.Background = t.Text.Length == 0 ? brush : Brushes.White;
+        t.TextChanged += (_, _) => Update();
+        Update();
+    }
+
+    /// Labelled block: small blue label above the control.
+    public static StackPanel Labelled(string label, UIElement control) =>
+        Stack(3, Text(label.ToLowerInvariant(), 12, color: Label), control);
+
+    /// White rounded card around rows, with thin dividers.
+    public static Border Card(params UIElement[] rows)
+    {
+        var p = new StackPanel();
+        foreach (var r in rows)
+        {
+            if (p.Children.Count > 0) p.Children.Add(new Border { Height = 1, Background = Line });
+            p.Children.Add(r);
+        }
+        return new Border
+        {
+            Child = p,
+            Background = Brushes.White,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+        };
+    }
+
+    public static Border Pad(UIElement e, double h = 14, double v = 9) => new() { Child = e, Padding = new Thickness(h, v, h, v) };
+
+    /// Header bar with a back button, a title and optional trailing controls.
+    public static DockPanel Header(string title, Action? back, params UIElement[] trailing)
+    {
+        var d = new DockPanel { Margin = new Thickness(8, 8, 8, 8), LastChildFill = true };
+        if (back != null)
+        {
+            var b = Icon("", "Back", back);
+            DockPanel.SetDock(b, Dock.Left);
+            d.Children.Add(b);
+        }
+        var right = Row(2, trailing);
+        DockPanel.SetDock(right, Dock.Right);
+        d.Children.Add(right);
+        var t = Text(title, 15, bold: true, wrap: false);
+        t.VerticalAlignment = VerticalAlignment.Center;
+        t.Margin = new Thickness(back == null ? 8 : 4, 0, 0, 0);
+        d.Children.Add(t);
+        return d;
+    }
+
+    public static ImageSource Logo { get; } = Load("logo.png");
+
+    public static ImageSource Load(string resource)
+    {
+        var img = new BitmapImage(new Uri($"pack://application:,,,/{resource}"));
+        img.Freeze();
+        return img;
+    }
+
+    public static Image LogoImage(double size) => new() { Source = Logo, Width = size, Height = size };
+
+    public static ImageSource? Png(byte[] png)
+    {
+        try
+        {
+            var img = new BitmapImage();
+            img.BeginInit();
+            img.StreamSource = new System.IO.MemoryStream(png);
+            img.CacheOption = BitmapCacheOption.OnLoad;
+            img.EndInit();
+            img.Freeze();
+            return img;
+        }
+        catch { return null; }
+    }
+
+    /// The item's icon: its site's favicon, else a tile with its first letter.
+    public static FrameworkElement Tile(EntryLike e, AppModel model, double size = 32)
+    {
+        if (e.Host != null && model.Icons.TryGetValue(e.Host, out var png) && Png(png) is { } src)
+            return new Border
+            {
+                Width = size, Height = size, CornerRadius = new CornerRadius(size / 4), Background = Faint,
+                Child = new Image { Source = src, Width = size * 0.6, Height = size * 0.6 },
+            };
+        var letter = e.Name.Length > 0 ? char.ToUpperInvariant(e.Name[0]).ToString() : "?";
+        return new Border
+        {
+            Width = size, Height = size, CornerRadius = new CornerRadius(size / 4), Background = Navy,
+            Child = new TextBlock
+            {
+                Text = letter, Foreground = Gold, FontWeight = FontWeights.SemiBold, FontSize = size * 0.45,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+    }
+
+    public static ScrollViewer Scroll(UIElement content) => new()
+    {
+        Content = content,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+    };
+}
+
+public readonly record struct EntryLike(string Name, string? Host);

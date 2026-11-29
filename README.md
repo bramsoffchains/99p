@@ -4,15 +4,15 @@
   <a href="https://github.com/bramsoffchains/99p/actions/workflows/ci.yml"><img src="https://github.com/bramsoffchains/99p/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/bramsoffchains/99p/releases/latest"><img src="https://img.shields.io/github/v/release/bramsoffchains/99p" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey.svg" alt="Platform: macOS 14+">
+  <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Windows%2010%2B-lightgrey.svg" alt="Platform: macOS 14+, Windows 10+">
 </p>
 
 # 99passwords
 
 > "I got 99passwords, but a breach ain't one."
 
-A macOS password manager whose vault lives **only on your YubiKey**. No cloud,
-no account, no vault file on your computer. To unlock it you type your master
+A password manager for macOS and Windows whose vault lives **only on your
+YubiKey**. No cloud, no account, no vault file on your computer. To unlock it you type your master
 password and touch the key.
 
 ## Sneak peek
@@ -35,7 +35,7 @@ that risk grow every year, and an encrypted file that leaks now could be
 opened years from now. The safest vault is one that is never in the cloud and
 never on a device's disk, so there is no copy sitting around to be stolen
 and cracked later. To even get the encrypted data, someone needs your key in
-hand, or code running on your Mac while the key is plugged in.
+hand, or code running on your computer while the key is plugged in.
 
 Most people who care about security already own a YubiKey. It is built to
 keep secrets safe, it has room for a password vault, and it keeps doing
@@ -43,10 +43,11 @@ everything else it already does for you. So 99passwords puts the vault there.
 
 ## What you get
 
-- A menu bar app for macOS to browse, search, add and edit logins, cards,
-  secure notes and identities, with one-time (TOTP) codes and a password
-  generator.
-- A Chrome extension that fills logins on the right site, through the app.
+- A menu bar app for macOS and a tray app for Windows (x64 and ARM64) to
+  browse, search, add and edit logins, cards, secure notes and identities,
+  with one-time (TOTP) codes and a password generator.
+- A Chrome extension (Edge works too on Windows) that fills logins on the
+  right site, through the app.
 - Clone your vault to a second YubiKey, or export an encrypted backup file.
 - CSV/JSON import and export, to move in from another password manager or out.
 
@@ -60,8 +61,8 @@ everything else it already does for you. So 99passwords puts the vault there.
 - The vault is encrypted with ChaCha20-Poly1305, a widely used standard
   (RFC 8439) that also protects TLS 1.3 and WireGuard. It is fast and safe
   on any CPU.
-- The app locks itself when you step away, put the Mac to sleep or pull out
-  the key, and clears copied passwords from the clipboard after 30 seconds.
+- The app locks itself when you step away, lock or sleep the computer, or
+  pull out the key, and clears copied passwords from the clipboard after 30 seconds.
 
 The full technical design is in [`docs/SPEC.md`](docs/SPEC.md).
 
@@ -97,6 +98,21 @@ one.
 To have it start with your Mac, put `99passwords.app` in Applications and add
 it in System Settings → General → Login Items.
 
+### 1b. The app on Windows
+
+You need Windows 10 or 11 (x64 or ARM64) and a YubiKey 5. Download
+`99passwords-…-windows-x64.zip` or `…-windows-arm64.zip` from the
+[latest release](https://github.com/bramsoffchains/99p/releases/latest), unzip
+it somewhere that stays put (for example `%LOCALAPPDATA%\Programs\99passwords`)
+and run `99passwords.exe`. It is not code-signed yet, so SmartScreen may warn
+the first time: click **More info**, then **Run anyway**. The app lives in the
+notification area (tray); click its icon to open the panel. Or build it from
+source with Rust, the Visual Studio C++ build tools and the .NET 8 SDK:
+`windows\build.ps1`. Details in [`windows/README.md`](windows/README.md).
+
+To have it start with Windows, put a shortcut to `99passwords.exe` in
+`shell:startup`.
+
 ### 2. The Chrome extension
 
 The extension is only a bridge to the app: it stores nothing and never sees
@@ -108,18 +124,20 @@ fine without it.
 > A release on the Chrome Web Store is coming soon. Until then, load it by
 > hand; it takes a minute.
 
-1. Open `chrome://extensions` in Chrome.
+1. Open `chrome://extensions` in Chrome (`edge://extensions` in Edge).
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and pick the `extension` folder of this repository,
-   or the unzipped `99passwords-extension-….zip` from the release.
+   or the unzipped `99passwords-extension-….zip` from the release (the
+   Windows zip also holds it, in its `extension` folder).
 4. Optional: click the puzzle icon in the toolbar and pin 99passwords.
 
 That's it: the app connects Chrome to your vault by itself every time it
 starts, so there is nothing else to set up. Keep the app running, unlock it,
 and on a login page click the 99passwords icon in the field (or press
-Cmd+Shift+L) to fill.
+Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill.
 
-More details: [`macos/README.md`](macos/README.md) for the app and
+More details: [`macos/README.md`](macos/README.md) and
+[`windows/README.md`](windows/README.md) for the apps and
 [`extension/README.md`](extension/README.md) for the extension.
 
 ## Repository layout
@@ -129,12 +147,16 @@ crates/
   core/     p99-core: model, TLV, crypto, container, PIV APDU client, A/B
             storage, session, merge, .99p and CSV/JSON export, TOTP, generator,
             MockYubiKey (in-memory YubiKey 5 used by the tests)
-  pcsc/     p99-pcsc: PCSC.framework transport and removal watcher (macOS)
-  ffi/      p99-ffi: plain C ABI staticlib for the app, include/p99.h
+  pcsc/     p99-pcsc: PC/SC transport and removal watcher (macOS PCSC.framework,
+            Windows WinSCard)
+  ffi/      p99-ffi: plain C ABI (staticlib, and a DLL for Windows), include/p99.h
   cli/      99p: small admin CLI for a real YubiKey (info, piv-reset)
-  bridge/   99p-bridge: Chrome native messaging host <-> app socket
+  bridge/   99p-bridge: Chrome native messaging host <-> app socket (named pipe
+            on Windows)
 macos/      the menu bar app (Swift package); BridgeServer/ is the app-side
             socket server for the browser bridge
+windows/    the tray app (C# WPF over the C ABI); VaultKit/ wraps the C ABI and
+            serves the browser bridge's named pipe
 extension/  Chrome MV3 extension, vanilla JS, no npm dependencies (vendors Proton's field detection)
 docs/       SPEC.md: format, crypto, protocol and threat model
 scripts/    checks (run locally and in CI)
@@ -145,11 +167,13 @@ scripts/    checks (run locally and in CI)
 ```sh
 scripts/check.sh                                      # any OS: Rust, C header, dependency policy, extension
 cargo test -p p99-pcsc && scripts/swift-tests.sh  # macOS only
+scripts\check.ps1; windows\build.ps1               # Windows only
 ```
 
 GitHub Actions runs the same checks on every push and pull request (Linux
-and macOS); tests that need a real YubiKey are skipped there. Pushing a `v*`
-tag builds the app and the extension and publishes a release. See
+macOS and Windows, with an ARM64 cross-build); tests that need a real
+YubiKey are skipped there. Pushing a `v*`
+tag builds the apps and the extension and publishes a release. See
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Contributing and security

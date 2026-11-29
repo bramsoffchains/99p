@@ -1,6 +1,6 @@
 [package]
 name = "p99-pcsc"
-description = "macOS PCSC.framework transport implementing p99_core::SmartCard"
+description = "PC/SC transport (macOS PCSC.framework, Windows winscard.dll) implementing p99_core::SmartCard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

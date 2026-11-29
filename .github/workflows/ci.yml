@@ -33,3 +33,20 @@ jobs:
       - run: cargo build -p p99-ffi --release --locked
       - run: scripts/swift-tests.sh
       - run: macos/build-app.sh
+
+  windows:
+    name: Rust, C# and app (Windows x64, ARM64 cross-build)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Includes p99-pcsc over WinSCard; tests that need a real YubiKey are #[ignore]d.
+      - run: scripts\check.ps1
+      - run: windows\build.ps1 -Arch x64
+      - run: windows\build.ps1 -Arch arm64

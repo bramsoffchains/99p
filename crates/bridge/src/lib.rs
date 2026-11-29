@@ -1,6 +1,7 @@
 //! `99p-bridge` (workstream E): Chrome native messaging (stdin/stdout,
-//! native-endian u32 length + JSON) <-> Unix socket to the menu bar app
-//! (little-endian u32 length + JSON). Protocol: `docs/SPEC.md` §12.
+//! native-endian u32 length + JSON) <-> Unix socket to the menu bar app, or
+//! a named pipe to the tray app on Windows (little-endian u32 length + JSON).
+//! Protocol: `docs/SPEC.md` §12.
 //!
 //! The bridge is a dumb relay. It never parses message contents beyond a
 //! size and UTF-8 check, and it wipes every buffer after relaying it.
@@ -103,6 +104,8 @@ pub fn error_msg(code: &str) -> String {
 }
 
 pub mod peer;
+#[cfg(windows)]
+pub mod pipe;
 
 #[cfg(test)]
 mod tests {

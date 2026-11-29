@@ -13,6 +13,7 @@ pub const SHARE_SHARED: Dword = 2;
 pub const PROTOCOL_T1: Dword = 2;
 pub const LEAVE_CARD: Dword = 0;
 pub const RESET_CARD: Dword = 1;
+pub const ATR_LEN: usize = 33;
 
 #[repr(C)]
 pub struct IoRequest {
@@ -33,7 +34,7 @@ pub struct ReaderState {
     pub current_state: Dword,
     pub event_state: Dword,
     pub atr_len: Dword,
-    pub atr: [u8; 33],
+    pub atr: [u8; ATR_LEN],
 }
 
 #[link(name = "PCSC", kind = "framework")]
