@@ -42,7 +42,7 @@ public sealed class PanelWindow : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Topmost = true;
-        Background = new SolidColorBrush(Color.FromRgb(250, 250, 251));
+        Background = Brushes.White;
         BorderBrush = Line;
         BorderThickness = new Thickness(1);
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
@@ -113,14 +113,25 @@ public sealed class PanelWindow : Window
             host.Content = view.Root;
             if (IsVisible) Dispatcher.BeginInvoke(() => view?.Focus?.Focus());
         }
+        FitHeight();
         Refresh();
+    }
+
+    /// Short while locked, full size once unlocked, like the macOS panel.
+    void FitHeight()
+    {
+        var h = model.Screen is Screen.Locked or Screen.NoCard ? 340 : 560;
+        if (Height == h) return;
+        Height = h;
+        if (IsVisible) Top = SystemParameters.WorkArea.Bottom - Height - 12;
     }
 
     void Refresh()
     {
         view?.Update();
-        busy.Visibility = model.Busy ? Visibility.Visible : Visibility.Hidden;
-        touch.Visibility = model.TouchPrompt ? Visibility.Visible : Visibility.Collapsed;
+        busy.Visibility = model.Busy && view is not UnlockView ? Visibility.Visible : Visibility.Collapsed;
+        // The unlock screen shows its own prompt in place of the field.
+        touch.Visibility = model.TouchPrompt && view is not UnlockView ? Visibility.Visible : Visibility.Collapsed;
         if (model.Error is { } err)
         {
             statusText.Text = err + "  (click to dismiss)";

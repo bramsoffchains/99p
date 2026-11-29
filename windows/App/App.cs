@@ -20,15 +20,22 @@ public sealed class App : Application
     Forms.NotifyIcon tray = null!;
     readonly BridgeHandler bridge = new();
     static Mutex? single;
+    static string Instance = "";
 
     [STAThread]
     public static int Main(string[] args)
     {
         // One instance per user session; a second launch opens the panel of the first.
-        single = new Mutex(true, $@"Local\99passwords-{Environment.UserName}", out var first);
+        var instance = $"99passwords-{Environment.UserName}";
+#if DEBUG
+        // Screenshots run beside a real instance.
+        if (Environment.GetEnvironmentVariable("P99_SNAPSHOT") is { Length: > 0 }) instance += "-snapshot";
+#endif
+        Instance = instance;
+        single = new Mutex(true, $@"Local\{instance}", out var first);
         if (!first)
         {
-            using var wake = EventWaitHandle.OpenExisting($@"Local\99passwords-show-{Environment.UserName}");
+            using var wake = EventWaitHandle.OpenExisting($@"Local\{instance}-show");
             if (!args.Contains("--background")) wake.Set();
             return 0;
         }
@@ -57,7 +64,7 @@ public sealed class App : Application
         tray.ContextMenuStrip = menu;
 
         // A second launch (Start menu, the bridge) asks us to show the panel.
-        var wake = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\99passwords-show-{Environment.UserName}");
+        var wake = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\{Instance}-show");
         new Thread(() => { while (wake.WaitOne()) Dispatcher.BeginInvoke(panel.Present); }) { IsBackground = true }.Start();
 
         // UI testing only: in-memory YubiKeys (debug builds, P99_MOCK=1; never in a release).

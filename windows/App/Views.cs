@@ -146,29 +146,117 @@ public readonly record struct Strength(int Level, string Label, Brush Color)
     }
 }
 
+/// Like the macOS lock screen (after 1Password's): a grey band with the logo
+/// on its edge, the tagline, and one password field with reveal and submit
+/// inside it. While the YubiKey waits for a touch, the field turns into the
+/// gold prompt.
 public sealed class UnlockView : View
 {
-    readonly PasswordBox pass = Secret();
-    readonly Button go;
+    public const double Band = 110;
+    readonly PasswordBox pass = new();
+    readonly TextBox shown = new();
+    readonly Button reveal, go;
+    readonly Border field, ring, touch;
+    readonly ProgressBar spinner = new() { IsIndeterminate = true, Width = 18, Height = 3, Foreground = Ui.Label, Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
     readonly TextBlock tries = Small("");
-    readonly StackPanel field, blocked;
+    readonly StackPanel blocked;
+    bool showing;
 
     public UnlockView(AppModel m) : base(m)
     {
-        go = Button("Unlock", Submit);
+        foreach (Control c in new Control[] { pass, shown })
+        {
+            c.BorderThickness = new Thickness(0);
+            c.Background = Brushes.Transparent;
+            c.FontSize = 14;
+            c.VerticalContentAlignment = VerticalAlignment.Center;
+            c.Padding = new Thickness(10, 0, 4, 0);
+        }
+        shown.Visibility = Visibility.Collapsed;
         pass.KeyDown += (_, e) => { if (e.Key == Key.Enter) Submit(); };
-        pass.PasswordChanged += (_, _) => go.IsEnabled = pass.Password.Length > 0 && !Model.Busy;
-        pass.Width = 230;
-        field = Stack(8, Row(8, pass, go), tries);
+        shown.KeyDown += (_, e) => { if (e.Key == Key.Enter) Submit(); };
+        pass.PasswordChanged += (_, _) => { if (!showing) shown.Text = pass.Password; Update(); };
+        shown.TextChanged += (_, _) => { if (showing) pass.Password = shown.Text; Update(); };
+        var input = new Grid();
+        input.Children.Add(pass);
+        input.Children.Add(shown);
+        var hint = new TextBlock { Text = "Enter your master password", Foreground = Brushes.Gray, FontSize = 14, Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        input.Children.Insert(0, hint);
+        pass.PasswordChanged += (_, _) => hint.Visibility = pass.Password.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+
+        reveal = Icon("", "Show password", () =>
+        {
+            showing = !showing;
+            shown.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
+            pass.Visibility = showing ? Visibility.Collapsed : Visibility.Visible;
+            ((TextBlock)reveal!.Content).Text = showing ? "" : "";
+            (showing ? (Control)shown : pass).Focus();
+        }, 13);
+        go = Icon("", "Unlock", Submit, 13);
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        tools.Children.Add(spinner);
+        tools.Children.Add(reveal);
+        tools.Children.Add(new Border { Width = 1, Height = 20, Background = Line, Margin = new Thickness(2, 0, 2, 0) });
+        tools.Children.Add(go);
+        var row = new DockPanel();
+        DockPanel.SetDock(tools, Dock.Right);
+        row.Children.Add(tools);
+        row.Children.Add(input);
+        field = new Border
+        {
+            Child = row, Height = 36, CornerRadius = new CornerRadius(8), Background = Brushes.White,
+            BorderBrush = Line, BorderThickness = new Thickness(1), Padding = new Thickness(0, 0, 2, 0),
+        };
+        // The soft focus ring of the macOS field, drawn just outside it.
+        ring = new Border { Child = field, BorderThickness = new Thickness(2.5), CornerRadius = new CornerRadius(10.5), Margin = new Thickness(-2.5), BorderBrush = Brushes.Transparent };
+        field.IsKeyboardFocusWithinChanged += (_, _) => ring.BorderBrush = field.IsKeyboardFocusWithin ? FocusRing : Brushes.Transparent;
+
+        touch = TouchPrompt();
         blocked = Stack(6,
             Text("This YubiKey is blocked", 13, bold: true, color: Danger),
             Text("The master password was wrong 255 times, so the key locked itself for good and the vault on it can't be opened. Use a backup key, or reset this one and set it up again.", 12, color: Muted));
-        var s = Stack(14, LogoImage(76), Text("I got 99passwords, but a breach ain't one.", 12, color: Muted), field, blocked);
-        foreach (FrameworkElement c in s.Children) c.HorizontalAlignment = HorizontalAlignment.Center;
-        s.Margin = new Thickness(28, 70, 28, 0);
-        Root = s;
+
+        var tagline = Text("I got 99passwords, but a breach ain't one.", 12.5, color: Muted);
+        tagline.FontStyle = FontStyles.Italic;
+        tagline.HorizontalAlignment = HorizontalAlignment.Center;
+        tagline.Margin = new Thickness(0, 0, 0, 14);
+        tries.HorizontalAlignment = HorizontalAlignment.Center;
+        tries.Margin = new Thickness(0, 10, 0, 0);
+        var lower = new StackPanel { Margin = new Thickness(32, 62, 32, 0) };
+        foreach (var e in new UIElement[] { tagline, ring, touch, blocked, tries }) lower.Children.Add(e);
+
+        // Grey band, its bottom hairline, then the logo sitting on that edge.
+        var band = new Border { Height = Band, Background = BandGrey, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), VerticalAlignment = VerticalAlignment.Top };
+        var logo = LogoImage(76);
+        logo.VerticalAlignment = VerticalAlignment.Top;
+        logo.HorizontalAlignment = HorizontalAlignment.Center;
+        logo.Margin = new Thickness(0, Band - 38, 0, 0);
+        logo.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 6, ShadowDepth = 1, Opacity = 0.12, Direction = 270 };
+        var lowerHost = new Border { Child = lower, Margin = new Thickness(0, Band, 0, 0) };
+        var g = new Grid();
+        g.Children.Add(band);
+        g.Children.Add(lowerHost);
+        g.Children.Add(logo);
+        Root = g;
         Focus = pass;
         Update();
+    }
+
+    /// The gold "touch your YubiKey" prompt, as on macOS.
+    public static Border TouchPrompt()
+    {
+        var dot = new Grid { Width = 22, Height = 22, VerticalAlignment = VerticalAlignment.Center };
+        dot.Children.Add(new System.Windows.Shapes.Ellipse { Width = 20, Height = 20, Fill = GoldSoft });
+        dot.Children.Add(new System.Windows.Shapes.Ellipse { Width = 10, Height = 10, Fill = Gold });
+        var text = Stack(1, Text("Touch your YubiKey", 13, bold: true), Text("Tap the gold contact.", 11, color: Muted));
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var row = Row(10, dot, text);
+        row.VerticalAlignment = VerticalAlignment.Center;
+        return new Border
+        {
+            Child = row, Height = 44, Padding = new Thickness(10, 0, 12, 0), CornerRadius = new CornerRadius(8),
+            Background = GoldTint, BorderBrush = GoldEdge, BorderThickness = new Thickness(1),
+        };
     }
 
     void Submit()
@@ -176,17 +264,22 @@ public sealed class UnlockView : View
         if (pass.Password.Length == 0 || Model.Busy) return;
         Model.Unlock(pass.Password);
         pass.Clear();
+        shown.Clear();
     }
 
     public override void Update()
     {
         var isBlocked = Model.PinTriesLeft == 0;
         blocked.Visibility = isBlocked ? Visibility.Visible : Visibility.Collapsed;
-        field.Visibility = isBlocked || Model.TouchPrompt ? Visibility.Collapsed : Visibility.Visible;
-        go.IsEnabled = pass.Password.Length > 0 && !Model.Busy;
-        pass.IsEnabled = !Model.Busy;
+        touch.Visibility = Model.TouchPrompt && !isBlocked ? Visibility.Visible : Visibility.Collapsed;
+        ring.Visibility = isBlocked || Model.TouchPrompt ? Visibility.Collapsed : Visibility.Visible;
+        spinner.Visibility = Model.Busy ? Visibility.Visible : Visibility.Collapsed;
+        reveal.Visibility = go.Visibility = Model.Busy ? Visibility.Collapsed : Visibility.Visible;
+        go.IsEnabled = pass.Password.Length > 0;
+        ((TextBlock)go.Content).Foreground = pass.Password.Length > 0 ? Ui.Label : Brushes.LightGray;
+        pass.IsEnabled = shown.IsEnabled = !Model.Busy;
         // Only after 10 wrong passphrases, so a typo or two stays quiet.
-        if (Model.PinTriesLeft is { } n && n <= AppModel.ShowTriesBelow)
+        if (Model.PinTriesLeft is { } n && n <= AppModel.ShowTriesBelow && !isBlocked)
         {
             tries.Text = $"{n} wrong master password{(n == 1 ? "" : "s")} left before this YubiKey blocks";
             tries.Foreground = n <= 10 ? Warn : Muted;
@@ -199,9 +292,14 @@ public sealed class UnlockView : View
 
 public sealed class ListView : View
 {
-    readonly TextBox search = Field(hint: "Search");
+    readonly TextBox search = new()
+    {
+        FontSize = 15, BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+        VerticalContentAlignment = VerticalAlignment.Center, Padding = new Thickness(4, 0, 0, 0),
+    };
     readonly StackPanel items = new();
-    readonly Border fillBanner = new() { Background = Faint, Padding = new Thickness(14, 10, 14, 10) };
+    readonly Border fillBanner = new() { Background = Faint, Padding = new Thickness(14, 10, 14, 10), BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) };
+    readonly TextBlock section = Text("ALL ITEMS", 11, bold: true, color: Muted);
     readonly TextBlock footer = Small("");
 
     public ListView(AppModel m) : base(m)
@@ -211,13 +309,38 @@ public sealed class ListView : View
         {
             if (e.Key == Key.Enter && Visible().FirstOrDefault() is { } first) Pick(first);
         };
-        var add = Icon("", "New item", () => { });
+        var hint = new TextBlock { Text = "Search", FontSize = 15, Foreground = Brushes.Silver, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        search.TextChanged += (_, _) => hint.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        var searchBox = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        searchBox.Children.Add(hint);
+        searchBox.Children.Add(search);
+        var glass = new TextBlock { Text = "", FontFamily = Glyphs, FontSize = 15, Foreground = Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 6, 0) };
+        var add = Button("+  New", () => { }, prominent: true);
+        add.Padding = new Thickness(14, 6, 14, 6);
         add.Click += (_, _) => AddMenu(add);
-        var header = new DockPanel { Margin = new Thickness(10, 10, 6, 8) };
-        var tools = Row(0, add, Icon("", "Settings", () => Model.Go(new Route.Settings())), Icon("", "Lock", Model.Lock));
+        var header = new DockPanel { Margin = new Thickness(16, 10, 12, 10) };
+        DockPanel.SetDock(glass, Dock.Left);
+        DockPanel.SetDock(add, Dock.Right);
+        header.Children.Add(glass);
+        header.Children.Add(add);
+        header.Children.Add(searchBox);
+        var top = new Border { Child = header, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) };
+
+        section.Margin = new Thickness(18, 14, 0, 6);
+        var body = new StackPanel();
+        body.Children.Add(section);
+        body.Children.Add(items);
+        items.Margin = new Thickness(8, 0, 8, 8);
+
+        var tools = Row(0, Icon("", "Settings", () => Model.Go(new Route.Settings())), Icon("", "Lock", Model.Lock));
+        var foot = new DockPanel();
         DockPanel.SetDock(tools, Dock.Right);
-        header.Children.Add(tools);
-        header.Children.Add(search);
+        foot.Children.Add(tools);
+        footer.VerticalAlignment = VerticalAlignment.Center;
+        footer.TextWrapping = TextWrapping.NoWrap;
+        footer.TextTrimming = TextTrimming.CharacterEllipsis;
+        foot.Children.Add(footer);
+        var footBar = new Border { Child = foot, Padding = new Thickness(16, 4, 8, 4), Background = BandGrey, BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0) };
 
         var g = new Grid();
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -225,14 +348,13 @@ public sealed class ListView : View
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Grid.SetRow(fillBanner, 1);
-        var sc = Scroll(items);
+        var sc = Scroll(body);
         Grid.SetRow(sc, 2);
-        var foot = new Border { Child = footer, Padding = new Thickness(14, 6, 14, 6), BorderBrush = Line, BorderThickness = new Thickness(0, 1, 0, 0) };
-        Grid.SetRow(foot, 3);
-        g.Children.Add(header);
+        Grid.SetRow(footBar, 3);
+        g.Children.Add(top);
         g.Children.Add(fillBanner);
         g.Children.Add(sc);
-        g.Children.Add(foot);
+        g.Children.Add(footBar);
         Root = g;
         Focus = search;
         Update();
@@ -283,38 +405,37 @@ public sealed class ListView : View
         }
         else fillBanner.Visibility = Visibility.Collapsed;
 
+        var searching = search.Text.Trim().Length > 0;
+        section.Text = Model.Fill != null && !searching ? $"SUGGESTED FOR {Model.Fill.Host.ToUpperInvariant()}" : searching ? "RESULTS" : "ALL ITEMS";
         items.Children.Clear();
         var list = Visible();
         if (list.Count == 0)
         {
-            var msg = Model.Fill != null && search.Text.Trim().Length == 0
-                ? (Model.Fill.Mode == FillRequest.Kind.Identity ? "No identities yet. Search, or add one with +." : $"No login for {Model.Fill.Host}. Search, or add one with +.")
-                : Model.Entries.Count == 0 ? "No items yet. Add one with +." : "Nothing matches.";
+            var msg = Model.Fill != null && !searching
+                ? (Model.Fill.Mode == FillRequest.Kind.Identity ? "No identities yet. Search, or add one with New." : $"No login for {Model.Fill.Host}. Search, or add one with New.")
+                : Model.Entries.Count == 0 ? "No items yet. Add one with New." : "Nothing matches.";
             var t = Small(msg);
-            t.Margin = new Thickness(16);
+            t.Margin = new Thickness(10, 4, 10, 4);
             items.Children.Add(t);
         }
         foreach (var e in list) items.Children.Add(Item(e));
         footer.Text = Model.Capacity is { } c
-            ? $"{Model.Entries.Count} item{(Model.Entries.Count == 1 ? "" : "s")} · {c.Used * 100 / Math.Max(1, c.Total)}% of the YubiKey used"
+            ? $"Updated {DateTimeOffset.FromUnixTimeSeconds(c.UpdatedAt).LocalDateTime:d MMM yyyy 'at' HH:mm} · {Kb(c.Used)} of {Kb(c.Total)} KB"
             : "";
     }
+
+    static string Kb(int bytes) => Math.Max(1, (int)Math.Round(bytes / 1024.0)).ToString();
 
     Button Item(EntryInfo e)
     {
         var sub = e.Username ?? e.Hosts.FirstOrDefault() ?? EntryKind.Name(e.Kind);
         var row = new DockPanel();
-        var tile = Tile(new(e.Name, e.Hosts.FirstOrDefault()), Model);
+        var tile = Tile(e, Model, 32);
         DockPanel.SetDock(tile, Dock.Left);
         row.Children.Add(tile);
-        if (e.Kind == EntryKind.Login)
-        {
-            var copy = Icon("", "Copy password", () => { var i = e.Fields.FindIndex(f => f.Kind == FieldKind.Password); if (i >= 0) Model.Copy(e, i); });
-            DockPanel.SetDock(copy, Dock.Right);
-            row.Children.Add(copy);
-        }
-        var text = Stack(1, Text(e.Name, 13.5, bold: true, wrap: false), Small(sub));
-        text.Margin = new Thickness(10, 0, 0, 0);
+        var text = Stack(1, Text(e.Name, 14, wrap: false), Small(sub));
+        ((TextBlock)text.Children[1]).TextWrapping = TextWrapping.NoWrap;
+        text.Margin = new Thickness(12, 0, 0, 0);
         text.VerticalAlignment = VerticalAlignment.Center;
         row.Children.Add(text);
         var b = new Button
@@ -322,12 +443,27 @@ public sealed class ListView : View
             Content = row,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(12, 7, 8, 7),
+            Padding = new Thickness(10, 8, 10, 8),
             Cursor = Cursors.Hand,
+            Template = RowTemplate(),
         };
         b.Click += (_, _) => Pick(e);
+        if (e.Kind == EntryKind.Login)
+            b.ContextMenu = Menu(("Copy username", () => { if (e.Username != null) Model.CopyPlain(e.Username, "Username"); }),
+                ("Copy password", () => { var i = e.Fields.FindIndex(f => f.Kind == FieldKind.Password); if (i >= 0) Model.Copy(e, i); }));
         return b;
+    }
+
+    static ContextMenu Menu(params (string Title, Action Do)[] items)
+    {
+        var m = new ContextMenu();
+        foreach (var (t, a) in items)
+        {
+            var i = new MenuItem { Header = t };
+            i.Click += (_, _) => a();
+            m.Items.Add(i);
+        }
+        return m;
     }
 }
 
@@ -348,7 +484,7 @@ public sealed class DetailView : View
         var rows = new List<UIElement>();
         for (var i = 0; i < e.Fields.Count; i++) rows.Add(FieldRow(e.Fields[i], i));
         var body = new StackPanel { Margin = new Thickness(16, 4, 16, 16) };
-        body.Children.Add(Row(12, Tile(new(e.Name, e.Hosts.FirstOrDefault()), Model, 48),
+        body.Children.Add(Row(12, Tile(e, Model, 52),
             Stack(2, Text(e.Name, 18, bold: true), Small(EntryKind.Name(e.Kind)))));
         if (rows.Count > 0)
         {

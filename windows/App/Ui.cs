@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using NinetyNine.VaultKit;
 
 namespace NinetyNine.App;
 
@@ -20,7 +21,15 @@ public static class Ui
     public static readonly Brush Danger = Freeze(new SolidColorBrush(Color.FromRgb(200, 40, 40)));
     public static readonly Brush Warn = Freeze(new SolidColorBrush(Color.FromRgb(214, 120, 0)));
     public static readonly Brush Ok = Freeze(new SolidColorBrush(Color.FromRgb(30, 140, 70)));
+    public static readonly Brush BandGrey = Freeze(new SolidColorBrush(Color.FromRgb(236, 236, 236)));
+    /// Brand.label at 45%: the focus ring of fields.
+    public static readonly Brush FocusRing = Freeze(new SolidColorBrush(Color.FromArgb(115, 41, 69, 158)));
+    public static readonly Brush GoldTint = Freeze(new SolidColorBrush(Color.FromArgb(31, 250, 189, 0)));
+    public static readonly Brush GoldSoft = Freeze(new SolidColorBrush(Color.FromArgb(102, 250, 189, 0)));
+    public static readonly Brush GoldEdge = Freeze(new SolidColorBrush(Color.FromArgb(178, 250, 189, 0)));
+    public static readonly Brush Hover = Freeze(new SolidColorBrush(Color.FromArgb(15, 0, 0, 0)));
     public static readonly FontFamily Mono = new("Cascadia Mono, Consolas");
+    public static readonly FontFamily Glyphs = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
     static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
 
@@ -83,7 +92,7 @@ public static class Ui
     {
         var b = new Button
         {
-            Content = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = size, Foreground = Label },
+            Content = new TextBlock { Text = glyph, FontFamily = Glyphs, FontSize = size, Foreground = Muted },
             ToolTip = tip,
             Padding = new Thickness(6, 4, 6, 4),
             Background = Brushes.Transparent,
@@ -232,25 +241,85 @@ public static class Ui
         catch { return null; }
     }
 
-    /// The item's icon: its site's favicon, else a tile with its first letter.
-    public static FrameworkElement Tile(EntryLike e, AppModel model, double size = 32)
+    /// Muted monogram colours (the macOS tile palette: blue, indigo, teal,
+    /// green, orange, pink, purple, brown).
+    static readonly Color[] Palette =
     {
-        if (e.Host != null && model.Icons.TryGetValue(e.Host, out var png) && Png(png) is { } src)
+        Color.FromRgb(0, 122, 255), Color.FromRgb(88, 86, 214), Color.FromRgb(48, 176, 199), Color.FromRgb(52, 199, 89),
+        Color.FromRgb(255, 149, 0), Color.FromRgb(255, 45, 85), Color.FromRgb(175, 82, 222), Color.FromRgb(162, 132, 94),
+    };
+
+    /// djb2 over the lowercased name, as in Design.swift's tileColor.
+    static Color TileColor(string s)
+    {
+        uint h = 5381;
+        foreach (var r in s.ToLowerInvariant().EnumerateRunes()) h = unchecked(h * 33 + (uint)r.Value);
+        return Palette[h % (uint)Palette.Length];
+    }
+
+    static string KindGlyph(int kind) => kind switch
+    {
+        EntryKind.Card => "",      // payment card
+        EntryKind.Note => "",      // note
+        EntryKind.Identity => "",  // contact card
+        EntryKind.Custom => "",    // grid
+        _ => "",                   // key
+    };
+
+    /// The item's icon: its site's favicon; else a coloured monogram for
+    /// logins and a grey tile with the kind's symbol otherwise (KindTile).
+    public static FrameworkElement Tile(EntryInfo e, AppModel model, double size = 32) =>
+        Tile(e.Kind, e.Name, e.Hosts.FirstOrDefault(), model, size);
+
+    public static FrameworkElement Tile(int kind, string name, string? host, AppModel model, double size = 32)
+    {
+        if (host != null && model.Icons.TryGetValue(host, out var png) && Png(png) is { } src)
+            return new Image { Source = src, Width = size, Height = size };
+        var radius = new CornerRadius(size * 0.22);
+        var trimmed = name.Trim();
+        if (kind == EntryKind.Login && trimmed.Length > 0)
             return new Border
             {
-                Width = size, Height = size, CornerRadius = new CornerRadius(size / 4), Background = Faint,
-                Child = new Image { Source = src, Width = size * 0.6, Height = size * 0.6 },
+                Width = size, Height = size, CornerRadius = radius,
+                Background = new SolidColorBrush(TileColor(name)) { Opacity = 0.9 },
+                Child = new TextBlock
+                {
+                    Text = char.ToUpperInvariant(trimmed[0]).ToString(), Foreground = Brushes.White, FontWeight = FontWeights.SemiBold,
+                    FontSize = size * 0.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                },
             };
-        var letter = e.Name.Length > 0 ? char.ToUpperInvariant(e.Name[0]).ToString() : "?";
         return new Border
         {
-            Width = size, Height = size, CornerRadius = new CornerRadius(size / 4), Background = Navy,
+            Width = size, Height = size, CornerRadius = radius, Background = Freeze(new SolidColorBrush(Color.FromArgb(15, 0, 0, 0))),
             Child = new TextBlock
             {
-                Text = letter, Foreground = Gold, FontWeight = FontWeights.SemiBold, FontSize = size * 0.45,
+                Text = KindGlyph(kind), FontFamily = Glyphs, Foreground = Muted, FontSize = size * 0.45,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             },
         };
+    }
+
+    static ControlTemplate? row;
+
+    /// List rows: a rounded grey background on hover, as on macOS.
+    public static ControlTemplate RowTemplate()
+    {
+        if (row != null) return row;
+        var border = new FrameworkElementFactory(typeof(Border), "bg");
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        border.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+        border.AppendChild(content);
+        var t = new ControlTemplate(typeof(Button)) { VisualTree = border };
+        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, Hover, "bg"));
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BackgroundProperty, Hover, "bg"));
+        t.Triggers.Add(hover);
+        t.Triggers.Add(focus);
+        return row = t;
     }
 
     public static ScrollViewer Scroll(UIElement content) => new()
@@ -261,4 +330,3 @@ public static class Ui
     };
 }
 
-public readonly record struct EntryLike(string Name, string? Host);

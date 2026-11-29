@@ -29,6 +29,8 @@ function getPort() {
   });
   port.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError;
+    // Chrome's reason (host not found, forbidden, crashed) is only visible here.
+    if (err) console.warn("99passwords: native host:", err.message);
     port = null;
     for (const id of [...pending.keys()]) settle(id, { v: 1, type: "error", code: "disconnected", detail: err && err.message });
   });
