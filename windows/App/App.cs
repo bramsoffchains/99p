@@ -97,7 +97,7 @@ sealed class BridgeHandler : IBridgeDelegate
     readonly BridgeServer server = new();
     static Dispatcher Main => Application.Current.Dispatcher;
 
-    public string AppVersion => typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0.1.3";
+    public string AppVersion => typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0.1.4";
     public bool IsLocked => locked;
     public void SetLocked(bool v) => locked = v;
 
