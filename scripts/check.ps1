@@ -11,6 +11,8 @@ function Invoke-Step($what, [scriptblock] $cmd) {
 }
 
 Invoke-Step 'cargo build' { cargo build --workspace --locked }
+# The macOS app and the C header smoke test (Linux, macOS) link the static library.
+if (-not (Test-Path target\debug\p99_ffi.lib)) { throw 'p99-ffi no longer builds a static library' }
 Invoke-Step 'cargo test' { cargo test --workspace --locked }
 Invoke-Step 'p99_ffi.dll' { cargo rustc --locked -p p99-ffi --crate-type cdylib }
 

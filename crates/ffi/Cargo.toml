@@ -8,7 +8,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [lib]
-# Windows builds a DLL from the same crate: cargo rustc -p p99-ffi --crate-type cdylib`n# (a cdylib here would make the macOS linker pick a dylib over libp99_ffi.a).`ncrate-type = ["staticlib"]
+# Windows builds a DLL from the same crate: cargo rustc -p p99-ffi --crate-type cdylib
+# (a cdylib here would make the macOS linker pick a dylib over libp99_ffi.a).
+crate-type = ["staticlib"]
 
 [dependencies]
 p99-core.workspace = true
