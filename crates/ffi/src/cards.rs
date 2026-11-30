@@ -1,4 +1,4 @@
-//! The cards behind the FFI: real YubiKeys over PC/SC (macOS) and in-memory
+//! The cards behind the FFI: real YubiKeys over PC/SC (macOS, Windows) and in-memory
 //! `MockYubiKey`s for development. Both go through the core's PIV client.
 
 use std::any::Any;
@@ -55,7 +55,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Inner {
     Mock(Arc<Mutex<MockYubiKey>>, Arc<MockTx>),
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Pcsc(p99_pcsc::PcscCard),
 }
 
@@ -81,7 +81,7 @@ impl Card {
         if self.depth == 0 {
             match &mut self.inner {
                 Inner::Mock(_, tx) => tx.acquire(),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 Inner::Pcsc(p) => p.begin()?,
             }
         }
@@ -97,7 +97,7 @@ impl Card {
         if self.depth == 0 {
             match &mut self.inner {
                 Inner::Mock(_, tx) => tx.release(),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 Inner::Pcsc(p) => p.end(),
             }
         }
@@ -111,7 +111,7 @@ impl Card {
                 drop(on_removed);
                 None
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Inner::Pcsc(p) => p.watch_removal(on_removed).ok().map(|w| Box::new(w) as Box<dyn Any + Send>),
         }
     }
@@ -141,7 +141,7 @@ impl SmartCard for Card {
                 r
             }
             Inner::Mock(m, _) => lock(m).transmit(apdu),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Inner::Pcsc(p) => p.transmit(apdu),
         }
     }
@@ -171,12 +171,12 @@ pub fn open(id: &str) -> Result<Card> {
         }
         return Ok(Card { id: id.into(), inner: Inner::Mock(m.card.clone(), m.tx.clone()), touch, depth: 0, outside: 0 });
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let p = p99_pcsc::PcscCard::open(Some(id)).map_err(|_| Error::CardRemoved)?;
         Ok(Card { id: id.into(), inner: Inner::Pcsc(p), touch, depth: 0, outside: 0 })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     Err(Error::NotFound)
 }
 
@@ -190,9 +190,9 @@ pub struct Listed {
 /// Readers with a YubiKey. `busy` readers have an open session and are not
 /// touched (opening a second PC/SC handle and dropping it resets the card).
 pub fn list(busy: &[(String, u32)]) -> Vec<Listed> {
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_mut))]
     let mut ids: Vec<(String, bool)> = lock(&MOCKS).iter().filter(|m| m.present).map(|m| (m.id.clone(), true)).collect();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     ids.extend(p99_pcsc::yubikey_readers().unwrap_or_default().into_iter().map(|r| (r, false)));
     let mut out = vec![];
     for (id, mock) in ids {

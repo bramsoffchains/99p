@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Plain console test runner (no NuGet test framework): dotnet run -c Release.
+       Needs target\debug\p99_ffi.dll: built by scripts\check.ps1 (cargo rustc, crate type cdylib). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <P99NativeDir Condition="'$(P99NativeDir)' == ''">$(MSBuildThisFileDirectory)..\..\target\debug\</P99NativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\VaultKit\VaultKit.csproj" />
+    <None Include="$(P99NativeDir)p99_ffi.dll" Link="p99_ffi.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(P99NativeDir)p99_ffi.dll')" />
+  </ItemGroup>
+</Project>

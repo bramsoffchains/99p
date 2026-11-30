@@ -1,14 +1,20 @@
 //! `99p-bridge`: Chrome starts this as the native messaging host
-//! `app.99passwords.bridge`. It connects to the menu bar app's socket
-//! (launching the app if needed) and relays frames both ways. See SPEC §12.
+//! `app.99passwords.bridge`. It connects to the app's socket (a named pipe on
+//! Windows), launching the app if needed, and relays frames both ways. See
+//! SPEC §12.
 
 use std::io::{self, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use p99_bridge::{Endian, bridge_hello, caller_origin, error_msg, peer, relay, write_frame};
 
+#[cfg(unix)]
+type Conn = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Conn = p99_bridge::pipe::Pipe;
+
+#[cfg(target_os = "macos")]
 const BUNDLE_ID: &str = "app.99passwords";
 
 fn socket_path() -> PathBuf {
@@ -17,8 +23,18 @@ fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("P99_BRIDGE_SOCK") {
         return p.into();
     }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/99Passwords/bridge.sock")
+    #[cfg(unix)]
+    {
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        PathBuf::from(home).join("Library/Application Support/99Passwords/bridge.sock")
+    }
+    // Pipe names are machine-wide; the user name keeps users apart and the
+    // peer check makes sure the server really is ours.
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        PathBuf::from(format!(r"\\.\pipe\99passwords-bridge-{user}"))
+    }
 }
 
 fn launch_app() {
@@ -28,20 +44,40 @@ fn launch_app() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    #[cfg(not(target_os = "macos"))]
-    let _ = BUNDLE_ID;
+    // The app is installed next to the bridge. Chrome runs native hosts in a
+    // job that is closed with the port, so break away from it if allowed.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let Some(app) = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("99passwords.exe"))) else {
+            return;
+        };
+        let spawn = |flags| {
+            std::process::Command::new(&app)
+                .arg("--background")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(flags)
+                .spawn()
+        };
+        if spawn(CREATE_BREAKAWAY_FROM_JOB).is_err() {
+            let _ = spawn(0);
+        }
+    }
 }
 
 /// Connects, launching the app once and retrying for 5 s if it is not running.
-fn connect() -> io::Result<UnixStream> {
+fn connect() -> io::Result<Conn> {
     let path = socket_path();
-    if let Ok(s) = UnixStream::connect(&path) {
+    if let Ok(s) = Conn::connect(&path) {
         return Ok(s);
     }
     launch_app();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match UnixStream::connect(&path) {
+        match Conn::connect(&path) {
             Ok(s) => return Ok(s),
             Err(e) if Instant::now() >= deadline => return Err(e),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),

@@ -4,7 +4,7 @@
 //!   99p piv-reset SERIAL  blocks PIN and PUK, then resets the PIV
 //!                             application. Wipes the vault. SERIAL confirms.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn main() {
     use p99_core::piv::{self, Piv};
     use p99_core::{Error, Result};
@@ -72,8 +72,8 @@ fn main() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn main() {
-    eprintln!("99p: needs macOS (PC/SC)");
+    eprintln!("99p: needs macOS or Windows (PC/SC)");
     std::process::exit(2);
 }

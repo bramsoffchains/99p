@@ -8,3 +8,6 @@ node_modules/
 /macos/BridgeServer/.build/
 /macos/.build-test/
 /macos/BridgeServer/.build-test/
+/windows/build/
+bin/
+obj/

@@ -1,4 +1,4 @@
-//! Safe wrappers over `sys` (macOS only).
+//! Safe wrappers over `sys` (macOS and Windows).
 
 use std::ffi::CString;
 use std::ptr;
@@ -297,7 +297,7 @@ impl RemovalWatcher {
                         current_state: current,
                         event_state: 0,
                         atr_len: 0,
-                        atr: [0; 33],
+                        atr: [0; sys::ATR_LEN],
                     };
                     // SAFETY: one valid reader state; `c_reader` outlives the call.
                     let rv = unsafe { sys::SCardGetStatusChange(ctx.0, POLL_MS, &mut rs, 1) };
@@ -356,6 +356,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn reader_state_matches_apple_layout() {
         assert_eq!(
             core::mem::size_of::<sys::ReaderState>(),
@@ -364,7 +365,15 @@ mod tests {
         assert_eq!(core::mem::size_of::<sys::IoRequest>(), 8);
     }
 
-    /// Links PCSC.framework and calls into it. CI runners have no reader.
+    /// `SCARD_READERSTATEA` from winscard.h: 64 bytes on 64-bit Windows.
+    #[test]
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    fn reader_state_matches_windows_layout() {
+        assert_eq!(core::mem::size_of::<sys::ReaderState>(), 64);
+        assert_eq!(core::mem::size_of::<sys::IoRequest>(), 8);
+    }
+
+    /// Links the PC/SC library and calls into it. CI runners have no reader.
     #[test]
     fn enumerates_without_hardware() {
         let readers = yubikey_readers().expect("PC/SC enumeration");
@@ -386,7 +395,7 @@ mod tests {
         }
     }
 
-    /// Run on a Mac with a YubiKey: `cargo test -p p99-pcsc -- --ignored`.
+    /// Run with a YubiKey plugged in: `cargo test -p p99-pcsc -- --ignored`.
     #[test]
     #[ignore = "needs a physical YubiKey"]
     fn hardware_select_and_serial() {

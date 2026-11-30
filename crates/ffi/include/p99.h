@@ -1,4 +1,4 @@
-/* p99.h: C ABI between p99-ffi (Rust) and the macOS app (Swift).
+/* p99.h: C ABI between p99-ffi (Rust) and the apps (Swift on macOS, C# on Windows).
  * The contract; see docs/SPEC.md section 11. Hand-written (no cbindgen,
  * to keep syn/proc-macros out of the build). */
 #ifndef P99_H

@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 to build the app and the extension and publish a
+# Push a tag like v0.1.0 to build the apps and the extension and publish a
 # GitHub release. Notes come from docs/releases/<tag>.md.
 on:
   push:
@@ -10,17 +10,39 @@ permissions:
   contents: write
 
 jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build the Windows app (x64 and ARM64, unsigned)
+        run: |
+          windows\build.ps1 -Arch x64 -Zip
+          windows\build.ps1 -Arch arm64 -Zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: windows/build/*.zip
+
   release:
+    needs: windows
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - name: Build the app (ad-hoc signed, no Developer ID)
         run: macos/build-app.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
       - name: Package
         run: |
           v="${GITHUB_REF_NAME#v}"
-          mkdir dist
+          mkdir -p dist
           ditto -c -k --keepParent macos/build/99passwords.app "dist/99passwords-$v-macos-arm64.zip"
           (cd extension && zip -r "../dist/99passwords-extension-$v.zip" . -x 'test/*' 'e2e/*' 'node_modules/*')
           (cd dist && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)

@@ -19,8 +19,10 @@ and management key · 9 Save, load, tearing, clones · 10 Favicon cache ·
 
 - The vault exists only on YubiKeys (and in optional user-initiated `.99p`
   exports). Nothing else persists on disk except: the encrypted favicon cache
-  (§10), the Chrome native-messaging host manifest (no secrets, §12.1), and app
-  preferences that contain no vault data (window position, chosen reader).
+  (§10), the Chrome native-messaging host manifest (no secrets, §12.1; on
+  Windows also its per-user registry key), and app preferences that contain
+  no vault data (window position, chosen reader, auto-lock and generator
+  options).
 - The Rust core is offline by construction: no async runtime, no HTTP, no TLS,
   no sockets (the socket lives in the app and the bridge, not the core), no
   proc-macros, no C build scripts. `scripts/check.sh` rejects these crates.
@@ -209,12 +211,13 @@ private key.
 
 ### 5.4 Locked RAM
 
-Secrets live in `SecretBytes` (mlock'd, zeroized on drop). Model strings are
+Secrets live in `SecretBytes` (mlock'd, `VirtualLock`ed on Windows, zeroized on drop). Model strings are
 zeroized on drop. macOS has no `mlockall`, so heap copies made by the system
 allocator cannot all be page-locked. The app SHOULD set `RLIMIT_CORE = 0`, and
 macOS encrypts swap. The session is wiped on: explicit lock, idle timeout
 (`settings.idle_lock_secs`), screen lock or sleep, and **card removal** (PC/SC
-watcher, §7.5). Locking an unlocked session also sends VERIFY with P1 = `0xFF`
+watcher, §7.5). On Windows, the same events are suspend, workstation lock and
+console or remote disconnect. Locking an unlocked session also sends VERIFY with P1 = `0xFF`
 (`00 20 FF 80`, no data) to clear the card's PIN-verified status, best effort.
 
 ## 6. Payload and schema
@@ -332,7 +335,7 @@ touch timeout on ECDH, which maps to `TOUCH_TIMEOUT` when it follows an ECDH);
 `6A80` bad data; `6A82` not found; `6A84` NVM full; `63Cx` wrong PIN/PUK
 with x tries left; `6983` PIN/PUK blocked; `6D00` / `6E00` wrong app.
 
-### 7.5 macOS transport (phase 3, `crates/pcsc/`)
+### 7.5 PC/SC transport (macOS and Windows, `crates/pcsc/`)
 
 `PCSC.framework` via `#[link(name = "PCSC", kind = "framework")]` and
 hand-declared externs: `SCardEstablishContext`, `SCardListReaders`,
@@ -341,6 +344,12 @@ around every multi-APDU operation, `SCardTransmit`, `SCardDisconnect`,
 `SCardGetStatusChange` (removal watcher on a dedicated thread, reported to the
 app through a callback). Note: on macOS `DWORD` is `u32`. Reader filter: name
 contains "YubiKey" and the PIV SELECT succeeds.
+
+Windows uses the same code over `winscard.dll` (`#[link(name = "winscard")]`,
+the `A` variants of the string functions). There `SCARDCONTEXT` and
+`SCARDHANDLE` are pointer-sized and `SCARD_READERSTATEA` is naturally
+aligned with a 36-byte ATR. When no reader has ever been plugged in, the Smart
+Card service may not run: `SCARD_E_NO_SERVICE` then means "no YubiKey".
 
 API (`p99-pcsc`): `yubikey_readers()`, `PcscCard::open(Option<&str>)`,
 `PcscCard::transaction(|card| ...)` (begins the transaction and re-selects PIV,
@@ -477,6 +486,7 @@ that the failure is detected (`NoValidVault`), not silently mixed.
 fk      = HKDF-SHA256(salt = "99p/v1/favicons", ikm = vault_secret, info = "")
 k_name  = HKDF-Expand(fk, "name", 32);  k_enc = HKDF-Expand(fk, "enc", 32)
 file    = ~/Library/Caches/app.99passwords/favicons/hex(HMAC-SHA256(k_name, host))[0..32]
+          (Windows: %LOCALAPPDATA%\99Passwords\favicons\…)
 content = nonce(12) || ChaCha20-Poly1305(k_enc, nonce, png, AAD = filename)
 ```
 
@@ -550,6 +560,22 @@ Chrome MV3 extension --native messaging--> 99p-bridge --Unix socket--> menu bar 
   `LOCAL_PEERCRED`; the code-signature check is added once the app is signed.)
   If the socket is absent, the bridge runs `open -b <bundle id> --args
   --background` and retries for 5 s.
+- Windows: the tray app listens on the named pipe
+  `\\.\pipe\99passwords-bridge-<user name>` (byte mode, created with
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` and an ACL that admits only the current
+  user). The app checks that the client process runs as the same user SID
+  (`GetNamedPipeClientProcessId`); the bridge opens the pipe with
+  `SECURITY_IDENTIFICATION` (the app cannot impersonate it) and checks the
+  server's user SID the same way (`GetNamedPipeServerProcessId`), answering
+  `app_untrusted` otherwise. The bridge uses overlapped I/O so it can read
+  and write at once. Framing is the same as on the socket. The manifest is
+  `%LOCALAPPDATA%\99Passwords\app.99passwords.bridge.json`, registered as
+  the default value of
+  `HKCU\Software\Google\Chrome\NativeMessagingHosts\app.99passwords.bridge`
+  (and the same key under `Software\Microsoft\Edge`); its `path` is the
+  `99p-bridge.exe` next to the app. If the pipe is absent, the bridge starts
+  `99passwords.exe --background` from its own folder (breaking away from
+  Chrome's job object when allowed) and retries for 5 s.
 - Framing on both legs: u32 length (native-endian for Chrome, little-endian on
   the socket) followed by UTF-8 JSON. Maximum message 64 KiB (Chrome allows
   1 MiB to the host).
