@@ -281,7 +281,8 @@ public sealed class AppModel
             });
             Entries = list;
             // Identities fit any site, so an identity fill lists them all.
-            FillMatches = identity ? list.Where(e => e.Kind == EntryKind.Identity).ToList() : matches;
+            FillMatches = Fill is { } request
+                ? (identity ? list : matches).Where(e => AllowsFill(e, request)).ToList() : new();
             Capacity = cap;
             Icons = icons;
         }
@@ -355,7 +356,7 @@ public sealed class AppModel
                     reply(new FillReply.Identity(IdentityFields(draft.Fields.Select(f => (f.Kind, (string?)f.Value)))));
                     EndFill();
                 }
-                else if (req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup)
+                else if ((req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup) && draft.Kind == EntryKind.Login && draft.Hosts.Contains(req.Host))
                 {
                     reply(new FillReply.Fill(Value(FieldKind.Username), Value(FieldKind.Password), null));
                     EndFill();
@@ -436,7 +437,7 @@ public sealed class AppModel
     public async Task<List<EntryInfo>> MatchingLogins(string host)
     {
         if (Screen != Screen.Unlocked || session is not { } s) return new();
-        try { return (await vault.Run(() => s.Entries(host))).Where(e => e.Kind == EntryKind.Login).ToList(); }
+        try { return (await vault.Run(() => s.Entries(host))).Where(e => e.Kind == EntryKind.Login && e.Hosts.Contains(host)).ToList(); }
         catch { return new(); }
     }
 
@@ -466,10 +467,15 @@ public sealed class AppModel
         Notify(true);
     }
 
+    static bool AllowsFill(EntryInfo entry, FillRequest request) =>
+        request.Mode == FillRequest.Kind.Identity ? entry.Kind == EntryKind.Identity :
+        entry.Kind == EntryKind.Login && entry.Hosts.Contains(request.Host)
+            && (request.Mode != FillRequest.Kind.Totp || entry.HasTotp);
+
     /// Sends the chosen entry's credentials to the page and closes the panel.
     public async void CompleteFill(EntryInfo e)
     {
-        if (Fill is not { } req || fillReply is not { } reply) return;
+        if (Fill is not { } req || fillReply is not { } reply || !AllowsFill(e, req)) return;
         Fill = null;
         fillReply = null;
         if (req.Mode == FillRequest.Kind.Identity)

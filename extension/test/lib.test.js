@@ -7,11 +7,10 @@ const f = (type, extra = {}) => ({ type, autocomplete: "", name: "", id: "", vis
 
 test("siteFromUrl takes host and origin, web pages only", () => {
   assert.deepStrictEqual(P99.siteFromUrl("https://GitHub.com/login?x=1"), { host: "github.com", origin: "https://github.com" });
-  // The host is normalised; the origin stays what the page reports, for the fill check.
-  assert.deepStrictEqual(P99.siteFromUrl("https://github.com./"), { host: "github.com", origin: "https://github.com." });
-  assert.deepStrictEqual(P99.siteFromUrl("http://app.example.com:8080/"), { host: "app.example.com", origin: "http://app.example.com:8080" });
-  assert.strictEqual(P99.siteFromUrl("https://user:pw@evil.net@github.com/").host, "github.com");
-  for (const u of ["chrome://settings", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "not a url"]) {
+  assert.deepStrictEqual(P99.siteFromUrl("https://example.com:443/"), { host: "example.com", origin: "https://example.com" });
+  for (const u of ["https://example.com./", "http://example.com/", "https://example.com:8443/",
+    "https://user:pw@example.com/", "chrome://settings", "file:///etc/passwd",
+    "javascript:alert(1)", "data:text/html,x", "not a url"]) {
     assert.strictEqual(P99.siteFromUrl(u), null, u);
   }
 });

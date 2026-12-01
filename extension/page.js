@@ -19,7 +19,6 @@ if (!globalThis.__p99) {
     } else {
       // Use the native setter so frameworks (React etc.) notice the change.
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      el.focus();
       Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
     }
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -49,7 +48,17 @@ if (!globalThis.__p99) {
 
   // The form to fill: the one holding the focused field, else the first
   // login, signup, change or code form, else an identity form.
-  let target = null;
+  const targets = new Map();
+  let selection;
+  const formDestination = form => {
+    if (!form) return "";
+    const actions = [form.action, ...Array.from(form.elements)
+      .filter(el => el.hasAttribute("formaction")).map(el => el.formAction)];
+    return actions.every(action => {
+      try { return new URL(action, location.href).origin === location.origin; }
+      catch { return false; }
+    }) ? JSON.stringify([form.method, actions]) : null;
+  };
   const pick = () => {
     const el = document.activeElement;
     const own = formOf(el) || looseForm(el);
@@ -93,9 +102,28 @@ if (!globalThis.__p99) {
     },
     // force: "signup" (generate), "save" (save what was typed, password
     // included) or "identity" (fill an identity).
-    probe(force) {
-      target = pick();
-      const p = target ? target.plan : null;
+    select(id, field) {
+      selection = { id, field, owner: field.form, type: field.type, url: location.href };
+    },
+    probe(id, origin, force, selected) {
+      if (location.origin !== origin || document.prerendering) return null;
+      let target;
+      if (selected) {
+        if (selection?.id !== id) return null;
+        const { field, owner, type, url } = selection;
+        selection = null;
+        if (!field.isConnected || field.form !== owner || field.type !== type || location.href !== url) return null;
+        target = formOf(field) || looseForm(field);
+      } else {
+        target = pick();
+      }
+      if (!target?.plan.mode) return null;
+      const destination = formDestination(target.form);
+      if (destination === null) return null;
+      const fields = [...new Set([...target.fields.map(f => f.el), ...identityTargets(target).map(f => f.el)])]
+        .map(el => ({ el, owner: el.form, type: el.type }));
+      targets.set(id, { target, destination, fields, url: location.href });
+      const p = target.plan;
       const userEl = p && (p.username !== null ? target.fields[p.username].el : p.hiddenUsername !== null ? target.fields[p.hiddenUsername].el : null);
       const username = userEl && userEl.value ? userEl.value : null;
       if (force === "save") {
@@ -107,25 +135,31 @@ if (!globalThis.__p99) {
       const mode = !p || !p.mode || p.mode === "change" ? "login" : p.mode;
       return { mode, username: mode === "identity" ? null : username };
     },
-    // creds: { username, password, totp, identity, signup }. Fills only if we are still on `origin`.
-    fill(creds, origin) {
-      if (location.origin !== origin) return false;
-      const f = target && target.fields.every(x => x.el.isConnected) ? target : pick();
-      target = null;
-      if (!f) return true;
+    cancel(id) { targets.delete(id); },
+    fill(id, origin, creds, final) {
+      const bound = targets.get(id);
+      if (final) targets.delete(id);
+      if (!bound || location.origin !== origin || location.href !== bound.url || document.prerendering) return false;
+      const { target: f, destination, fields } = bound;
+      const valid = () => location.href === bound.url && (!f.form || f.form.isConnected) && formDestination(f.form) === destination &&
+        fields.every(({ el, owner, type }) => el.isConnected && el.form === owner && el.type === type);
+      if (!valid()) return false;
+      const write = (el, value) => {
+        if (valid() && fields.some(field => field.el === el) && visible(el)) setAny(el, value);
+      };
       const p = f.plan;
       if (creds.identity) {
         for (const { el, key } of identityTargets(f)) {
           const v = P99.identityValue(creds.identity, key);
-          if (v && !el.value) setAny(el, v);
+          if (v && !el.value) write(el, v);
         }
         return true;
       }
-      if (creds.username && p.username !== null && !f.fields[p.username].el.value) setAny(f.fields[p.username].el, creds.username);
+      if (creds.username && p.username !== null && !f.fields[p.username].el.value) write(f.fields[p.username].el, creds.username);
       // A signup fills every password field of the form (password and confirmation).
       const all = f.fields.map((x, i) => i).filter(i => ["password", "new-password"].includes(f.fields[i].type));
-      if (creds.password) for (const el of els(f, creds.signup ? all : p.passwords)) setAny(el, creds.password);
-      if (creds.totp && p.otp !== null) setAny(f.fields[p.otp].el, creds.totp);
+      if (creds.password) for (const el of els(f, creds.signup ? all : p.passwords)) write(el, creds.password);
+      if (creds.totp && p.otp !== null) write(f.fields[p.otp].el, creds.totp);
       return true;
     },
   };
