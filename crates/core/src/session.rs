@@ -51,11 +51,41 @@ struct Unlocked {
     salt: [u8; 16],
     uuid: [u8; 16],
     revision: u64,
-    active_bank: Option<u8>,
+    committed: Option<CommittedBank>,
     read_only: bool,
     /// Serials of cards that hold the current vault (and so its management
     /// keys). Only those may finish a management key rotation (SPEC §8.2).
     on_card: Vec<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CommittedBank {
+    bank: u8,
+    revision: u64,
+    digest: [u8; 32],
+}
+
+impl CommittedBank {
+    fn loaded(bank: &store::Loaded) -> Self {
+        Self { bank: bank.bank, revision: bank.header.revision, digest: bank.header.digest }
+    }
+}
+
+const STALE_VAULT: Error = Error::Invalid("vault changed on this YubiKey; lock and unlock it before retrying");
+
+fn check_committed<C: SmartCard>(
+    piv: &mut Piv<C>,
+    expected: Option<CommittedBank>,
+) -> Result<Option<store::Loaded>> {
+    let current = match store::load(piv) {
+        Ok(current) => Some(current),
+        Err(Error::NoValidVault) => None,
+        Err(e) => return Err(e),
+    };
+    if current.as_ref().map(CommittedBank::loaded) != expected {
+        return Err(STALE_VAULT);
+    }
+    Ok(current)
 }
 
 /// Seconds since the Unix epoch (0 if the clock is before it).
@@ -197,21 +227,35 @@ fn auth_card<D: SmartCard>(piv: &mut Piv<D>, u: &mut Unlocked, serial: u32) -> R
 }
 
 /// Seals the current vault for `serial` and writes it to the bank that is
-/// not `in_use` (SPEC §9.2). Returns the new revision and the bank written.
+/// not committed on the card (SPEC §9.2). Call inside the card transaction.
 fn write_card<D: SmartCard>(
     piv: &mut Piv<D>,
     u: &mut Unlocked,
     serial: u32,
-    in_use: Option<u8>,
-) -> Result<(u64, u8)> {
+    expected: Option<CommittedBank>,
+    synced_partner: Option<u32>,
+) -> Result<CommittedBank> {
+    if u.read_only {
+        return Err(Error::Unsupported("vault was written by a newer version"));
+    }
+    let previous = check_committed(piv, expected)?;
     auth_card(piv, u, serial)?;
     let single = u.vault.settings.single_bank;
-    let target = match (single, in_use) {
+    let target = match (single, previous.as_ref().map(|b| b.bank)) {
         (true, _) | (false, None) => 0,
         (false, Some(b)) => 1 - b,
     };
     let seen = store::read_bank_header(piv, target)?.map_or(0, |h| h.revision);
-    let revision = u.revision.max(seen) + 1;
+    let committed_rev = previous.as_ref().map_or(0, |b| b.header.revision);
+    let revision = u.revision.max(committed_rev).max(seen).checked_add(1)
+        .ok_or(Error::Invalid("vault revision exhausted"))?;
+    // The sync UI compares against this card's revision, not a peer's
+    // independently advancing bank revision.
+    for key in &mut u.vault.known_keys {
+        if key.serial == serial || Some(key.serial) == synced_partner {
+            key.last_synced_rev = revision;
+        }
+    }
     let kk = u
         .vault
         .known_keys
@@ -233,21 +277,34 @@ fn write_card<D: SmartCard>(
     };
     let image = container::seal_image(&sp, &pt);
     pt.zeroize();
-    store::write(piv, &image?, target)?;
+    let image = image?;
+    let written = match store::write(piv, &image, target) {
+        Err(e @ Error::Capacity { .. }) => {
+            // Only retry a physical write that can overlap the live image.
+            // The original image was read under the same card transaction.
+            if let Some(old) = previous.as_ref().filter(|old| single || old.header.single_bank) {
+                store::write(piv, &old.image, old.bank)?;
+            }
+            return Err(e);
+        }
+        result => result?,
+    };
     if !u.on_card.contains(&serial) {
         u.on_card.push(serial);
     }
-    if let Some(k) = u.vault.known_keys.iter_mut().find(|k| k.serial == serial) {
-        k.last_synced_rev = revision;
-    }
-    Ok((revision, target))
+    Ok(CommittedBank { bank: target, revision, digest: written.digest })
 }
 
 /// Saves to the card the session was opened on.
-fn write_primary<C: SmartCard>(piv: &mut Piv<C>, u: &mut Unlocked, serial: u32) -> Result<()> {
-    let (rev, bank) = write_card(piv, u, serial, u.active_bank)?;
-    u.revision = rev;
-    u.active_bank = Some(bank);
+fn write_primary<C: SmartCard>(
+    piv: &mut Piv<C>,
+    u: &mut Unlocked,
+    serial: u32,
+    synced_partner: Option<u32>,
+) -> Result<()> {
+    let committed = write_card(piv, u, serial, u.committed, synced_partner)?;
+    u.revision = committed.revision;
+    u.committed = Some(committed);
     Ok(())
 }
 
@@ -318,7 +375,7 @@ impl<C: SmartCard> Session<C> {
             salt,
             uuid: crypto::random_bytes()?,
             revision: 0,
-            active_bank: None,
+            committed: None,
             read_only: false,
             on_card: Vec::new(),
         });
@@ -421,7 +478,7 @@ impl<C: SmartCard> Session<C> {
             salt: l.header.salt,
             uuid: l.header.uuid,
             revision: l.header.revision,
-            active_bank: Some(l.bank),
+            committed: Some(CommittedBank::loaded(&l)),
             read_only,
             on_card: vec![self.serial],
         });
@@ -479,13 +536,7 @@ impl<C: SmartCard> Session<C> {
         let r = self.save();
         if r.is_err() {
             if let Some(u) = self.state.as_mut() {
-                let single = u.vault.settings.single_bank || backup.settings.single_bank;
                 u.vault = backup;
-                // Single-bank: a save that ran out of NVM midway has already
-                // overwritten part of the only copy, so put the previous vault back.
-                if single && matches!(r, Err(Error::Capacity { .. })) {
-                    self.save()?;
-                }
             }
         }
         r
@@ -580,7 +631,7 @@ impl<C: SmartCard> Session<C> {
         self.bump()?;
         let serial = self.serial;
         let u = self.state.as_mut().ok_or(Error::Locked)?;
-        write_primary(&mut self.piv, u, serial)
+        write_primary(&mut self.piv, u, serial, None)
     }
 
     /// Provisions `backup` and copies the vault to it (SPEC §9.4). The backup
@@ -598,18 +649,23 @@ impl<C: SmartCard> Session<C> {
             return Err(Error::Invalid("this YubiKey is already a clone; use sync"));
         }
         let u = self.state.as_mut().ok_or(Error::Locked)?;
+        if u.read_only {
+            return Err(Error::Unsupported("vault was written by a newer version"));
+        }
+        check_committed(&mut self.piv, u.committed)?;
+        check_committed(&mut bp, None)?;
         let kk = provision_card(&mut bp, serial, fw, label, current_mgmt_key, u.p.as_slice(), now)?;
         u.vault.known_keys.push(kk);
         self.bump()?;
         let u = self.state.as_mut().ok_or(Error::Locked)?;
-        let r = write_card(&mut bp, u, serial, None)
-            .and_then(|(_, bank)| write_card(&mut bp, u, serial, Some(bank)));
+        let r = write_card(&mut bp, u, serial, None, None)
+            .and_then(|bank| write_card(&mut bp, u, serial, Some(bank), None));
         if let Err(e) = r {
             u.vault.known_keys.retain(|k| k.serial != serial);
             return Err(e);
         }
         // Same head as the backup, so the two cards start in sync.
-        let r = write_primary(&mut self.piv, u, self.serial);
+        let r = write_primary(&mut self.piv, u, self.serial, Some(serial));
         self.guard(r)
     }
 
@@ -631,26 +687,33 @@ impl<C: SmartCard> Session<C> {
         if l.header.salt != u.salt {
             return Err(Error::Invalid("the passphrase differs on this YubiKey"));
         }
-        let (theirs, _) = decrypt_loaded(&mut op, &l, u.p.as_slice())?;
+        if u.read_only {
+            return Err(Error::Unsupported("vault was written by a newer version"));
+        }
+        check_committed(&mut self.piv, u.committed)?;
+        let (theirs, read_only) = decrypt_loaded(&mut op, &l, u.p.as_slice())?;
+        if read_only {
+            return Err(Error::Unsupported("backup was written by a newer version"));
+        }
         let rel = merge::relation(&u.vault, &theirs);
         match rel {
             Relation::InSync => {}
             Relation::TheyAreStale => {
-                write_card(&mut op, u, serial, Some(l.bank))?;
+                write_card(&mut op, u, serial, Some(CommittedBank::loaded(&l)), None)?;
             }
             Relation::WeAreStale => {
                 u.vault = theirs;
                 if !u.on_card.contains(&serial) {
                     u.on_card.push(serial);
                 }
-                write_primary(&mut self.piv, u, self.serial)?;
+                write_primary(&mut self.piv, u, self.serial, Some(serial))?;
             }
             Relation::Diverged => {
                 u.vault = merge::merge(&u.vault, &theirs);
                 self.bump()?;
                 let u = self.state.as_mut().unwrap();
-                write_card(&mut op, u, serial, Some(l.bank))?;
-                write_primary(&mut self.piv, u, self.serial)?;
+                write_card(&mut op, u, serial, Some(CommittedBank::loaded(&l)), None)?;
+                write_primary(&mut self.piv, u, self.serial, Some(serial))?;
             }
         }
         // Revisions differ per card; record the other key as current in this

@@ -378,3 +378,19 @@ fn clone_diverge_merge() {
     let b = unlock(b_card);
     assert_eq!(snapshot(&a), snapshot(&b));
 }
+
+#[test]
+fn stale_session_leaves_the_committed_bank_untouched() {
+    let mut first = provision(MockYubiKey::new(1091));
+    let mut second = unlock(first.card().clone());
+    let committed_id = second.upsert(login("Work", "example.com", "alice")).unwrap();
+    *first.card_mut() = second.into_card();
+    let committed_objects = first.card().objects.clone();
+
+    let result = first.upsert(login("Home", "example.com", "bob"));
+    assert!(matches!(result, Err(Error::Invalid(message)) if message.contains("vault changed")));
+    assert_eq!(first.card().objects, committed_objects);
+    let reopened = unlock(first.into_card());
+    assert_eq!(reopened.entries().unwrap().count(), 1);
+    assert!(reopened.entry(committed_id).unwrap().is_some());
+}

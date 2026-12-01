@@ -80,9 +80,9 @@ user already has.
   | Notes only (~300 characters each) | 227 | 480 |
   | Mixed, key already holding 4.5 KB of other certificates | 360 | 759 |
 
-- If a single-bank save runs out of NVM partway (`6A84`), it has already
-  overwritten part of the only copy, so the core immediately saves the
-  previous vault again before reporting `Error::Capacity`.
+- If a write runs out of NVM partway (`6A84`) and may have overlapped the
+  committed image, the core tries to restore the original bytes before
+  returning the error. The same card transaction covers both operations.
 - The UI capacity meter shows `image_len / bank_capacity`. Warn at 80%. When a
   save would not fit, refuse it and offer single-bank mode. The core reports
   `Error::Capacity`; a `6A84` from the card (NVM full because of other
@@ -417,7 +417,10 @@ included. Phase 3 still tests on hardware what really happens (§15).
 ### 9.2 Save algorithm (A/B mode)
 
 ```
-r_new  = max(revision of every valid bank seen on this card, vault max) + 1
+0. In the card transaction, load the committed image again. Compare bank,
+   revision and digest with the session snapshot. If they differ, stop and
+   ask the user to unlock the current vault before retrying.
+r_new  = max(committed revision, target header revision, vault max) + 1
 target = the bank that is NOT the one in use (single-bank: the only bank)
 1. build image (§4, §5.2) with revision r_new, fresh head, ancestors = [old head] + ancestors[..31]
 2. authenticate the management key
