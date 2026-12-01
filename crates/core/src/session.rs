@@ -263,9 +263,7 @@ fn write_card<D: SmartCard>(
         .find(|k| k.serial == serial)
         .unwrap();
     let card_pub = crypto::parse_pubkey(&kk.piv_pubkey)?;
-    let mut body = codec::encode_vault(&u.vault);
-    let mut pt = payload::pack(&body, true);
-    body.zeroize();
+    let pt = payload::pack_vault(&u.vault, true)?;
     let sp = SealParams {
         single_bank: single,
         uuid: u.uuid,
@@ -275,9 +273,7 @@ fn write_card<D: SmartCard>(
         card_serial: serial,
         p: u.p.as_slice(),
     };
-    let image = container::seal_image(&sp, &pt);
-    pt.zeroize();
-    let image = image?;
+    let image = container::seal_image(&sp, &pt)?;
     let written = match store::write(piv, &image, target) {
         Err(e @ Error::Capacity { .. }) => {
             // Only retry a physical write that can overlap the live image.
@@ -594,11 +590,8 @@ impl<C: SmartCard> Session<C> {
 
     pub fn capacity(&self) -> Result<Capacity> {
         let u = self.unlocked()?;
-        let mut body = codec::encode_vault(&u.vault);
-        let mut pt = payload::pack(&body, true);
-        body.zeroize();
-        let used = pt.len() + 16;
-        pt.zeroize();
+        let body = zeroize::Zeroizing::new(codec::encode_vault(&u.vault));
+        let used = zeroize::Zeroizing::new(payload::pack(&body, true)?).len() + 16;
         let single = u.vault.settings.single_bank;
         Ok(Capacity {
             used,

@@ -230,12 +230,13 @@ console or remote disconnect. Locking an unlocked session also sends VERIFY with
 | 2 | 1 | compression: 0 = none, 1 = raw DEFLATE (RFC 1951, `miniz_oxide` level 10) |
 | 3 | 1 | reserved, 0 |
 | 4 | 4 | `body_len` (u32), stored body length |
-| 8 | 4 | `raw_len` (u32), uncompressed length; inflate is capped to this value and to 1 MiB |
+| 8 | 4 | `raw_len` (u32), uncompressed length; save, export and load cap it at 1 MiB |
 | 12 | body_len | body |
 | … | | zero padding to `ct_len − 16` |
 
 `ct_len = 1024 · ceil((12 + body_len + 16) / 1024)`. Padding hides the entry
-count and the size of edits to within 1 KiB. A reader with `schema_v` newer
+count and the size of edits to within 1 KiB. The encoder refuses over-limit bodies before compression. Saves and encrypted
+exports also decode the framed payload before committing it. A reader with `schema_v` newer
 than it supports opens the vault **read-only**.
 
 ### 6.2 TLV encoding

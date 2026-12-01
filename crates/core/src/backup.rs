@@ -157,14 +157,11 @@ pub fn export(ep: &ExportParams, with_recovery_key: bool) -> Result<(Vec<u8>, Op
         r.zeroize();
     }
     let nonce: [u8; 12] = crypto::random_bytes()?;
-    let mut body = codec::encode_vault(ep.vault);
-    let mut pt = payload::pack(&body, false);
-    body.zeroize();
+    let pt = payload::pack_vault(ep.vault, false)?;
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&((pt.len() + 16) as u32).to_le_bytes());
-    let ct = crypto::seal(dek.as_slice(), &nonce, &pt, &out);
-    pt.zeroize();
-    out.extend_from_slice(&ct?);
+    let ct = crypto::seal(dek.as_slice(), &nonce, &pt, &out)?;
+    out.extend_from_slice(&ct);
     Ok((out, rk_text))
 }
 
