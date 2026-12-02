@@ -92,6 +92,38 @@ fn the_255th_wrong_passphrase_bricks_the_vault() {
 }
 
 #[test]
+fn custom_password_attempts_are_enforced_by_each_card() {
+    let opts = ProvisionOptions { pin_attempts: 3, ..opts() };
+    let mut primary = Session::provision(MockYubiKey::new(1023), PASS, &opts).unwrap();
+    let mut backup = MockYubiKey::new(1024);
+    assert!(matches!(primary.clone_to_with_pin_attempts(&mut backup, "Backup", None, 0), Err(Error::Invalid(_))));
+    primary.clone_to_with_pin_attempts(&mut backup, "Backup", None, 1).unwrap();
+    assert_eq!(primary.pin_attempts(), Ok((3, Some(3))));
+    assert_eq!(primary.pin_attempts(), Ok((3, Some(3))), "reading the counter costs no attempt");
+    assert_eq!(primary.unlock(b"wrong"), Err(Error::WrongPin { tries_left: 2 }));
+    primary.unlock(PASS).unwrap();
+    assert_eq!(primary.pin_attempts(), Ok((3, Some(3))), "a correct password resets the counter");
+    let mut backup = unlock(backup);
+    assert_eq!(backup.pin_attempts(), Ok((1, Some(1))));
+    assert_eq!(backup.unlock(b"wrong"), Err(Error::PinBlocked));
+    assert_eq!(backup.unlock(PASS), Err(Error::PinBlocked));
+    assert_eq!(backup.pin_attempts(), Ok((0, Some(1))));
+    assert_eq!(primary.pin_attempts(), Ok((3, Some(3))));
+}
+
+#[test]
+fn older_cards_report_remaining_attempts_without_a_limit() {
+    let opts = ProvisionOptions { pin_attempts: 4, ..opts() };
+    let card = MockYubiKey::with_firmware(1025, [5, 2, 7]);
+    let mut session = Session::provision(card, PASS, &opts).unwrap();
+    assert_eq!(session.pin_attempts(), Ok((4, None)));
+    assert_eq!(session.unlock(b"wrong"), Err(Error::WrongPin { tries_left: 3 }));
+    assert_eq!(session.pin_attempts(), Ok((3, None)));
+    session.unlock(PASS).unwrap();
+    assert_eq!(session.pin_attempts(), Ok((4, None)));
+}
+
+#[test]
 fn provisioning_refuses_a_card_with_a_custom_pin() {
     let mut card = MockYubiKey::new(1022);
     card.set_custom_pin(b"654321");

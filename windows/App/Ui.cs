@@ -56,6 +56,23 @@ public static class Ui
         ? "Up to 47 KiB. An interrupted save can make the vault unreadable. Keep an encrypted backup."
         : "Up to 23 KiB. Saves alternate between banks so an interrupted save can be recovered.";
 
+    public static byte? ParsePasswordAttemptLimit(TextBox field) =>
+        byte.TryParse(field.Text, out var count) && count > 0 ? count : null;
+
+    public static StackPanel PasswordAttemptLimitField(TextBox field)
+    {
+        System.Windows.Automation.AutomationProperties.SetName(field, "Failed password attempt limit");
+        var detail = Small("This YubiKey blocks permanently after that many consecutive wrong master passwords.");
+        field.TextChanged += (_, _) =>
+        {
+            bool valid = ParsePasswordAttemptLimit(field) != null;
+            detail.Text = valid ? "This YubiKey blocks permanently after that many consecutive wrong master passwords."
+                : "Enter a whole number from 1 to 255.";
+            detail.Foreground = valid ? Muted : Danger;
+        };
+        return Labelled("failed password attempt limit", Stack(6, field, detail));
+    }
+
     public static StackPanel Stack(double gap, params UIElement[] children)
     {
         var p = new StackPanel();

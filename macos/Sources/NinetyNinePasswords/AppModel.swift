@@ -43,10 +43,7 @@ final class AppModel: ObservableObject {
     @Published var icons: [String: NSImage] = [:]
     /// Short confirmation shown at the bottom of the panel ("Password copied").
     @Published var toast: String?
-    /// Wrong passphrases the open YubiKey still accepts before it blocks.
-    @Published var pinTriesLeft: Int?
-    /// Tries left at or below which the count is shown: 255 - 10 wrong.
-    static let showTriesBelow = 245
+    @Published var passwordAttempts: PasswordAttempts?
     /// YubiKeys holding this vault, for the backup screen.
     @Published var knownKeys: KnownKeys?
     private var fillReply: ((FillReply) -> Void)?
@@ -111,7 +108,7 @@ final class AppModel: ObservableObject {
             let s = try Session.open(card.id)
             attach(s)
             screen = .locked
-            Task { await refreshPinTries() }
+            Task { await refreshPasswordAttempts() }
         } catch {
             show(error)
         }
@@ -133,7 +130,7 @@ final class AppModel: ObservableObject {
     private func closeSession() {
         guard let s = session else { return }
         session = nil
-        pinTriesLeft = nil
+        passwordAttempts = nil
         entries = []
         vault.queue.async { s.close() }
     }
@@ -166,36 +163,31 @@ final class AppModel: ObservableObject {
                 screen = .unlocked
                 route = fill?.mode == .signup ? .edit(nil, kind: EntryKind.login) : .list
                 touch()
+                await refreshPasswordAttempts()
                 await reload()
             } catch {
                 show(error)
-                await refreshPinTries()
-                if (error as? VaultError)?.isWrongPin == true {
-                    // The count only shows after 10 wrong tries (of 255).
-                    if let n = pinTriesLeft, n <= Self.showTriesBelow {
-                        self.error = "Wrong master password. \(n) \(n == 1 ? "try" : "tries") left before this YubiKey blocks."
-                    } else {
-                        self.error = "Wrong master password."
-                    }
-                }
+                await refreshPasswordAttempts()
             }
             busy = false
             touchPrompt = false
         }
     }
 
-    func refreshPinTries() async {
-        guard let s = session else { pinTriesLeft = nil; return }
-        pinTriesLeft = try? await vault.run { try s.pinTriesLeft() }
+    func refreshPasswordAttempts() async {
+        guard let s = session else { return }
+        let attempts = try? await vault.run { try s.passwordAttempts() }
+        if session === s { passwordAttempts = attempts }
     }
 
-    func provision(_ card: CardInfo, passphrase: String, label: String, singleBank: Bool) {
+    func provision(_ card: CardInfo, passphrase: String, label: String, singleBank: Bool, pinAttempts: UInt8) {
         busy = true
         error = nil
         Task {
             do {
                 let s = try await vault.run {
-                    try Session.provision(card.id, passphrase: passphrase, label: label, singleBank: singleBank)
+                    try Session.provision(card.id, passphrase: passphrase, label: label,
+                                          singleBank: singleBank, pinAttempts: pinAttempts)
                 }
                 closeSession()
                 attach(s)
@@ -204,6 +196,7 @@ final class AppModel: ObservableObject {
                 // Offer the Chrome extension once the vault exists (hidden for now).
                 route = ExtensionSetupView.enabled ? .extensionSetup : .list
                 touch()
+                await refreshPasswordAttempts()
                 await reload()
             } catch {
                 show(error)
@@ -503,14 +496,14 @@ final class AppModel: ObservableObject {
         return list.filter { $0.id != reader }
     }
 
-    func cloneTo(_ card: CardInfo, label: String) async -> Bool {
+    func cloneTo(_ card: CardInfo, label: String, pinAttempts: UInt8) async -> Bool {
         guard let s = session, !busy else { return false }
         touch()
         busy = true
         error = nil
         defer { busy = false }
         do {
-            try await vault.run { try s.cloneTo(card.id, label: label) }
+            try await vault.run { try s.cloneTo(card.id, label: label, pinAttempts: pinAttempts) }
             await loadKnownKeys()
             await reload()
             flash("Backup key ready")

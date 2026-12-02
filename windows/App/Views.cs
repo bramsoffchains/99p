@@ -48,16 +48,22 @@ public sealed class SetupView : View
     readonly TextBlock mismatch = Small("The two master passwords don't match.", Danger);
     readonly TextBlock strength = Small("");
     readonly ComboBox storageMode = StorageModePicker();
+    readonly TextBox attempts = Field(byte.MaxValue.ToString());
     bool started;
     readonly Grid host = new();
 
     public SetupView(AppModel m, CardInfo card) : base(m)
     {
         var name = Field("My YubiKey");
-        void Provision() => Model.Provision(card, pass.Password, name.Text.Trim(), storageMode.SelectedIndex == 1);
+        void Provision()
+        {
+            if (ParsePasswordAttemptLimit(attempts) is { } limit)
+                Model.Provision(card, pass.Password, name.Text.Trim(), storageMode.SelectedIndex == 1, limit);
+        }
         create = Button("Create vault", Provision, full: true);
         pass.PasswordChanged += (_, _) => Update();
         confirm.PasswordChanged += (_, _) => Update();
+        attempts.TextChanged += (_, _) => Update();
         confirm.KeyDown += (_, e) => { if (e.Key == Key.Enter && create.IsEnabled) Provision(); };
         var storageDetail = Small(StorageModeDetail(false));
         storageMode.SelectionChanged += (_, _) => storageDetail.Text = StorageModeDetail(storageMode.SelectedIndex == 1);
@@ -76,11 +82,12 @@ public sealed class SetupView : View
         var form = Bottom(
             Stack(14,
                 Row(12, LogoImage(44), Stack(2, Text("Create your vault", 17, bold: true), Small($"On YubiKey {card.Serial}"))),
-                Text("There is no way to recover the master password. After 255 wrong tries the YubiKey blocks itself for good and the vault on it is gone. You can clone it to a backup key later.", 12.5, color: Muted),
+                Text("Keep your master password safe. You can clone this vault to a backup YubiKey after setup.", 12.5, color: Muted),
                 Labelled("name", name),
                 Labelled("master password", Stack(6, pass, strength)),
                 Labelled("repeat master password", confirm),
                 mismatch,
+                PasswordAttemptLimitField(attempts),
                 Labelled("storage mode", Stack(6, storageMode, storageDetail))),
             create);
         intro.Tag = "intro";
@@ -102,8 +109,8 @@ public sealed class SetupView : View
     public override void Update()
     {
         var p = pass.Password;
-        create.IsEnabled = p.Length > 0 && p == confirm.Password && !Model.Busy;
-        storageMode.IsEnabled = !Model.Busy;
+        create.IsEnabled = p.Length > 0 && p == confirm.Password && ParsePasswordAttemptLimit(attempts) != null && !Model.Busy;
+        attempts.IsEnabled = storageMode.IsEnabled = !Model.Busy;
         mismatch.Visibility = confirm.Password.Length > 0 && p != confirm.Password ? Visibility.Visible : Visibility.Collapsed;
         var s = Strength.Of(p);
         strength.Text = p.Length == 0 ? "" : s.Label;
@@ -220,7 +227,7 @@ public sealed class UnlockView : View
         touch = TouchPrompt();
         blocked = Stack(6,
             Text("This YubiKey is blocked", 13, bold: true, color: Danger),
-            Text("The master password was wrong 255 times, so the key locked itself for good and the vault on it can't be opened. Use a backup key, or reset this one and set it up again.", 12, color: Muted));
+            Text("This YubiKey used all its password attempts and can no longer open its vault. Use a backup YubiKey or a backup file with its recovery key.", 12, color: Muted));
 
         var tagline = Text("I got 99passwords, but a breach ain't one.", 12.5, color: Muted);
         tagline.FontStyle = FontStyles.Italic;
@@ -275,7 +282,7 @@ public sealed class UnlockView : View
 
     public override void Update()
     {
-        var isBlocked = Model.PinTriesLeft == 0;
+        var isBlocked = Model.PasswordAttempts?.Remaining == 0;
         blocked.Visibility = isBlocked ? Visibility.Visible : Visibility.Collapsed;
         touch.Visibility = Model.TouchPrompt && !isBlocked ? Visibility.Visible : Visibility.Collapsed;
         ring.Visibility = isBlocked || Model.TouchPrompt ? Visibility.Collapsed : Visibility.Visible;
@@ -284,10 +291,10 @@ public sealed class UnlockView : View
         go.IsEnabled = pass.Password.Length > 0;
         ((TextBlock)go.Content).Foreground = pass.Password.Length > 0 ? Ui.Label : Brushes.LightGray;
         pass.IsEnabled = shown.IsEnabled = !Model.Busy;
-        // Only after 10 wrong passphrases, so a typo or two stays quiet.
-        if (Model.PinTriesLeft is { } n && n <= AppModel.ShowTriesBelow && !isBlocked)
+        if (Model.PasswordAttempts is { Remaining: > 0 } attempts && !Model.TouchPrompt)
         {
-            tries.Text = $"{n} wrong master password{(n == 1 ? "" : "s")} left before this YubiKey blocks";
+            var n = attempts.Remaining;
+            tries.Text = $"{(attempts.IsLowerBound ? "At least " : "")}{n} failed attempt{(n == 1 ? "" : "s")} left before this YubiKey blocks";
             tries.Foreground = n <= 10 ? Warn : Muted;
         }
         else tries.Text = "";

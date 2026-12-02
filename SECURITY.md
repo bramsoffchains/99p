@@ -41,7 +41,7 @@ In scope, for example:
 Out of scope (documented trade-offs, see SPEC §14):
 
 - an attacker who already runs code as your user while the vault is unlocked;
-- denial of service by someone holding your YubiKey (255 wrong tries block the
+- denial of service by someone holding your YubiKey (consecutive wrong passwords up to the configured limit block the
   vault on that card by design; keep a backup key);
 - attacks that need extracting keys from the YubiKey's secure element;
 - weak master passwords.

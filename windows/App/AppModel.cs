@@ -36,8 +36,7 @@ public sealed class AppModel
     public bool TouchPrompt { get; private set; }
     public string? Error { get; set; }
     public string? Toast { get; private set; }
-    public int? PinTriesLeft { get; private set; }
-    public const int ShowTriesBelow = 245;
+    public PasswordAttempts? PasswordAttempts { get; private set; }
     /// A browser request waiting for the user to pick an entry.
     public FillRequest? Fill { get; private set; }
     public List<EntryInfo> FillMatches { get; private set; } = new();
@@ -136,7 +135,7 @@ public sealed class AppModel
             var s = Session.Open(card.Id);
             Attach(s);
             SetScreen(Screen.Locked);
-            _ = RefreshPinTries();
+            _ = RefreshPasswordAttempts();
         }
         catch (Exception e) { Show(e); }
     }
@@ -152,7 +151,7 @@ public sealed class AppModel
     {
         if (session is not { } s) return;
         session = null;
-        PinTriesLeft = null;
+        PasswordAttempts = null;
         Entries = new();
         vault.Post(s.Close);
     }
@@ -189,46 +188,44 @@ public sealed class AppModel
             Route = Fill?.Mode == FillRequest.Kind.Signup ? new Route.Edit(null, EntryKind.Login) : new Route.List();
             SetScreen(Screen.Unlocked);
             Touch();
+            await RefreshPasswordAttempts();
             await Reload();
         }
         catch (Exception e)
         {
             Show(e);
-            await RefreshPinTries();
-            if (e is VaultException { IsWrongPin: true })
-            {
-                // The count only shows after 10 wrong tries (of 255).
-                Error = PinTriesLeft is { } n && n <= ShowTriesBelow
-                    ? $"Wrong master password. {n} {(n == 1 ? "try" : "tries")} left before this YubiKey blocks."
-                    : "Wrong master password.";
-            }
+            await RefreshPasswordAttempts();
         }
         Busy = false;
         TouchPrompt = false;
         Notify(true);
     }
 
-    public async Task RefreshPinTries()
+    public async Task RefreshPasswordAttempts()
     {
-        if (session is not { } s) { PinTriesLeft = null; return; }
-        try { PinTriesLeft = await vault.Run(s.PinTriesLeft); } catch { PinTriesLeft = null; }
+        if (session is not { } s) return;
+        PasswordAttempts? attempts;
+        try { attempts = await vault.Run(s.ReadPasswordAttempts); } catch { attempts = null; }
+        if (!ReferenceEquals(session, s)) return;
+        PasswordAttempts = attempts;
         Notify();
     }
 
-    public async void Provision(CardInfo card, string passphrase, string label, bool singleBank)
+    public async void Provision(CardInfo card, string passphrase, string label, bool singleBank, byte pinAttempts)
     {
         Busy = true;
         Error = null;
         Notify();
         try
         {
-            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label, singleBank));
+            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label, singleBank, pinAttempts));
             CloseSession();
             Attach(s);
             Cards = await vault.Run(Vault.ListCards);
             Route = new Route.List();
             SetScreen(Screen.Unlocked);
             Touch();
+            await RefreshPasswordAttempts();
             await Reload();
         }
         catch (Exception e) { Show(e); }
@@ -559,7 +556,7 @@ public sealed class AppModel
         catch { return new(); }
     }
 
-    public async Task<bool> CloneTo(CardInfo card, string label)
+    public async Task<bool> CloneTo(CardInfo card, string label, byte pinAttempts)
     {
         if (session is not { } s || Busy) return false;
         Touch();
@@ -568,7 +565,7 @@ public sealed class AppModel
         Notify();
         try
         {
-            await vault.Run(() => s.CloneTo(card.Id, label));
+            await vault.Run(() => s.CloneTo(card.Id, label, pinAttempts));
             await LoadKnownKeys();
             await Reload();
             Flash("Backup key ready");

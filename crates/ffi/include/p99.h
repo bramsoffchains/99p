@@ -38,14 +38,20 @@ P99Status p99_provision(const char *reader_id, const uint8_t *pass, size_t pass_
 /* Same, with explicit storage mode (true = single bank, false = A/B). */
 P99Status p99_provision_with_bank_mode(const char *reader_id, const uint8_t *pass, size_t pass_len,
                                        const char *label, _Bool single_bank, P99Session **out);
+/* Same, with a card-enforced limit of 1 to 255 consecutive wrong passphrases. */
+P99Status p99_provision_with_options(const char *reader_id, const uint8_t *pass, size_t pass_len,
+                                     const char *label, _Bool single_bank, uint8_t pin_attempts, P99Session **out);
 
 /* Blocks until touch or timeout. passphrase: NFC-normalised UTF-8.
  * P99_ERR_WRONG_PIN: wrong passphrase (refused by the card, before the touch;
- * see p99_pin_tries). P99_ERR_PIN_BLOCKED: 255 wrong passphrases; the vault
- * on this card is gone for good. */
+ * see p99_pin_tries). P99_ERR_PIN_BLOCKED: the card exhausted its PIN attempts
+ * and cannot open this vault again. */
 P99Status p99_unlock(P99Session *s, const uint8_t *pass, size_t pass_len);
-/* PIN tries left on the card (255 when fresh). Costs no try. */
+/* PIN tries left on the card. Costs no try. */
 P99Status p99_pin_tries(P99Session *s, uint32_t *out_left);
+/* Also reports the configured limit. out_limit may be NULL. A limit of 0
+ * means unavailable on this firmware, and out_left is capped at 15. */
+P99Status p99_pin_attempts(P99Session *s, uint32_t *out_left, uint32_t *out_limit);
 void      p99_lock(P99Session *s);
 _Bool     p99_is_unlocked(P99Session *s);
 
@@ -92,6 +98,9 @@ P99Status p99_known_keys(P99Session *s, P99Buf *out_json);
 /* Turns the YubiKey in backup_reader (no vault on it yet) into a clone of
  * this vault. No touch. label may be NULL. P99_ERR_MGMT_KEY: custom key. */
 P99Status p99_clone_to(P99Session *s, const char *backup_reader, const char *label);
+/* Same, with the backup card's own limit of 1 to 255 wrong passphrases. */
+P99Status p99_clone_to_with_pin_attempts(P99Session *s, const char *backup_reader, const char *label,
+                                         uint8_t pin_attempts);
 
 /* Reconciles with another YubiKey holding this vault (one touch on it).
  * out_relation: 0 already in sync, 1 the other key was updated,

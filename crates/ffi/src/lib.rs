@@ -288,6 +288,19 @@ pub unsafe extern "C" fn p99_provision_with_bank_mode(
     single_bank: bool,
     out: *mut *mut P99Session,
 ) -> P99Status {
+    unsafe { p99_provision_with_options(reader_id, pass, pass_len, label, single_bank, p99_core::piv::PIN_RETRIES, out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_provision_with_options(
+    reader_id: *const c_char,
+    pass: *const u8,
+    pass_len: usize,
+    label: *const c_char,
+    single_bank: bool,
+    pin_attempts: u8,
+    out: *mut *mut P99Session,
+) -> P99Status {
     guard(|| {
         let reader = unsafe { cstr(reader_id) }?;
         let label = if label.is_null() { "YubiKey" } else { unsafe { cstr(label) }? };
@@ -297,7 +310,7 @@ pub unsafe extern "C" fn p99_provision_with_bank_mode(
             return Err(Error::Invalid("the passphrase is empty"));
         }
         let mut card = cards::open(reader)?;
-        let opts = cards::provision_options(label);
+        let opts = p99_core::session::ProvisionOptions { pin_attempts, ..cards::provision_options(label) };
         card.begin()?;
         let has_vault = Session::open(&mut card).and_then(|mut p| p.has_vault());
         let r = match has_vault {
@@ -346,12 +359,20 @@ pub unsafe extern "C" fn p99_unlock(s: *mut P99Session, pass: *const u8, pass_le
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn p99_pin_tries(s: *mut P99Session, out_left: *mut u32) -> P99Status {
+    unsafe { p99_pin_attempts(s, out_left, std::ptr::null_mut()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_pin_attempts(s: *mut P99Session, out_left: *mut u32, out_limit: *mut u32) -> P99Status {
     guard(|| {
         if out_left.is_null() {
             return Err(Error::Invalid("null out"));
         }
-        let n = txn(&mut *unsafe { session(s) }?, |s| s.pin_tries_left())?;
-        unsafe { out_left.write(u32::from(n)) };
+        let (left, limit) = txn(&mut *unsafe { session(s) }?, |s| s.pin_attempts())?;
+        unsafe { out_left.write(u32::from(left)) };
+        if !out_limit.is_null() {
+            unsafe { out_limit.write(u32::from(limit.unwrap_or(0))) };
+        }
         Ok(())
     })
 }
@@ -685,6 +706,13 @@ fn other_card(st: &State, reader: *const c_char) -> Result<cards::Card> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn p99_clone_to(s: *mut P99Session, backup_reader: *const c_char, label: *const c_char) -> P99Status {
+    unsafe { p99_clone_to_with_pin_attempts(s, backup_reader, label, p99_core::piv::PIN_RETRIES) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_clone_to_with_pin_attempts(
+    s: *mut P99Session, backup_reader: *const c_char, label: *const c_char, pin_attempts: u8,
+) -> P99Status {
     guard(|| {
         let mut st = unsafe { session(s) }?;
         let label = if label.is_null() { "Backup YubiKey" } else { unsafe { cstr(label) }? };
@@ -693,7 +721,7 @@ pub unsafe extern "C" fn p99_clone_to(s: *mut P99Session, backup_reader: *const 
             if Session::open(&mut backup)?.has_vault()? {
                 return Err(Error::Invalid("this YubiKey already holds a vault"));
             }
-            txn(&mut st, |s| s.clone_to(&mut backup, label, None))
+            txn(&mut st, |s| s.clone_to_with_pin_attempts(&mut backup, label, None, pin_attempts))
         })();
         backup.end();
         r

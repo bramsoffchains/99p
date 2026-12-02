@@ -33,8 +33,7 @@ pub const REF_PIN: u8 = 0x80;
 pub const REF_PUK: u8 = 0x81;
 pub const DEFAULT_PIN: &[u8] = b"123456";
 pub const DEFAULT_PUK: &[u8] = b"12345678";
-/// PIN tries set at provisioning (SPEC §8.1), the YubiKey maximum. There is
-/// no PUK: it is blocked, so the 255th wrong passphrase bricks the vault.
+/// Default PIN attempt limit at provisioning (SPEC §8.1), the YubiKey maximum.
 pub const PIN_RETRIES: u8 = 255;
 
 /// A PIN or PUK padded with 0xFF to 8 bytes, as PIV requires.
@@ -369,9 +368,10 @@ impl<C: SmartCard> Piv<C> {
         d.zeroize();
         match Self::pin_status(r?.1, "verify") {
             // The status word caps the count at 15; metadata has the real one.
-            Err(Error::WrongPin { .. }) => Err(Error::WrongPin {
-                tries_left: self.pin_tries_left()?,
-            }),
+            Err(Error::WrongPin { .. }) => match self.pin_tries_left()? {
+                0 => Err(Error::PinBlocked),
+                tries_left => Err(Error::WrongPin { tries_left }),
+            },
             r => r,
         }
     }
@@ -388,18 +388,29 @@ impl<C: SmartCard> Piv<C> {
     /// status word holds only 4 bits, so counts above 15 read as 15; fw ≥ 5.3
     /// metadata gives the real number.
     pub fn pin_tries_left(&mut self) -> Result<u8> {
+        self.pin_attempts().map(|(left, _)| left)
+    }
+
+    /// Remaining attempts and, on firmware with PIN metadata, the limit.
+    pub fn pin_attempts(&mut self) -> Result<(u8, Option<u8>)> {
         if let Ok(Some(md)) = self.metadata(REF_PIN) {
             if let Some((_, v)) = md.iter().find(|(t, _)| *t == 0x06) {
-                if v.len() == 2 {
-                    return Ok(v[1]);
+                if let &[limit, left] = v.as_slice() {
+                    return Ok((left, Some(limit)));
                 }
             }
         }
-        let (_, sw) = self.transceive([0x00, 0x20, 0x00, REF_PIN], &[])?;
+        let query = [0x00, 0x20, 0x00, REF_PIN];
+        let (_, mut sw) = self.transceive(query, &[])?;
+        if sw == SW_OK {
+            // An already verified PIN returns success without a retry count.
+            self.reset_pin_status()?;
+            sw = self.transceive(query, &[])?.1;
+        }
         match Self::pin_status(sw, "verify") {
-            Ok(()) => Ok(PIN_RETRIES),
-            Err(Error::WrongPin { tries_left }) => Ok(tries_left),
-            Err(Error::PinBlocked) => Ok(0),
+            Ok(()) => Err(Error::Unsupported("this YubiKey did not report its remaining PIN attempts")),
+            Err(Error::WrongPin { tries_left }) => Ok((tries_left, None)),
+            Err(Error::PinBlocked) => Ok((0, None)),
             Err(e) => Err(e),
         }
     }

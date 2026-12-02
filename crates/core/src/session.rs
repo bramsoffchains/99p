@@ -24,6 +24,8 @@ pub struct ProvisionOptions {
     /// factory default. Without it, provisioning stops with `ManagementKey`
     /// instead of overwriting anything.
     pub current_mgmt_key: Option<Vec<u8>>,
+    /// Consecutive incorrect master passwords allowed before this card blocks.
+    pub pin_attempts: u8,
 }
 
 impl Default for ProvisionOptions {
@@ -31,6 +33,7 @@ impl Default for ProvisionOptions {
         ProvisionOptions {
             label: "YubiKey".into(),
             current_mgmt_key: None,
+            pin_attempts: piv::PIN_RETRIES,
         }
     }
 }
@@ -112,18 +115,21 @@ fn identify<D: SmartCard>(piv: &mut Piv<D>) -> Result<(u32, [u8; 3])> {
 }
 
 /// SPEC §8.1 steps 1 to 6 and §8.2 step 1. Sets the PIN derived from `p`
-/// with 255 tries and blocks the PUK, so the PIN cannot be reset. Leaves the card authenticated with its current
+/// with the chosen limit and blocks the PUK, so the PIN cannot be reset. Leaves the card authenticated with its current
 /// management key, which the returned record keeps as `mgmt_key_prev` until
 /// the rotation completes.
 fn provision_card<D: SmartCard>(
     piv: &mut Piv<D>,
-    serial: u32,
-    fw: [u8; 3],
+    (serial, fw): (u32, [u8; 3]),
     label: &str,
     current: Option<&[u8]>,
     p: &[u8],
     now: u32,
+    pin_attempts: u8,
 ) -> Result<KnownKey> {
+    if pin_attempts == 0 {
+        return Err(Error::Invalid("choose between 1 and 255 failed password attempts"));
+    }
     let (alg, key) = if fw >= [5, 3, 0] {
         let (alg, is_default) = piv.mgmt_key_info()?;
         match (is_default, current) {
@@ -157,7 +163,7 @@ fn provision_card<D: SmartCard>(
         Err(Error::WrongPin { .. } | Error::PinBlocked) => return Err(not_default),
         r => r?,
     }
-    piv.set_pin_retries(piv::PIN_RETRIES, 1)?;
+    piv.set_pin_retries(pin_attempts, 1)?;
     match piv.unblock_pin(b"00000000", piv::DEFAULT_PIN) {
         Err(Error::WrongPin { .. } | Error::PinBlocked) => {}
         Ok(()) => return Err(Error::Invalid("the PUK could not be blocked")),
@@ -362,12 +368,12 @@ impl<C: SmartCard> Session<C> {
         let p = crypto::derive_passphrase_key(kdf_id, pass, &salt)?;
         let kk = provision_card(
             &mut s.piv,
-            s.serial,
-            s.firmware,
+            (s.serial, s.firmware),
             &opts.label,
             opts.current_mgmt_key.as_deref(),
             p.as_slice(),
             now,
+            opts.pin_attempts,
         )?;
         let vault = Vault {
             vault_secret: crypto::random_bytes()?,
@@ -399,7 +405,12 @@ impl<C: SmartCard> Session<C> {
 
     /// PIN tries left on this card before it blocks. Costs no try.
     pub fn pin_tries_left(&mut self) -> Result<u8> {
-        let r = self.piv.select().and_then(|_| self.piv.pin_tries_left());
+        self.pin_attempts().map(|(left, _)| left)
+    }
+
+    /// Remaining attempts and the configured maximum if the card reports it.
+    pub fn pin_attempts(&mut self) -> Result<(u8, Option<u8>)> {
+        let r = self.piv.select().and_then(|_| self.piv.pin_attempts());
         self.guard(r)
     }
 
@@ -661,6 +672,16 @@ impl<C: SmartCard> Session<C> {
         label: &str,
         current_mgmt_key: Option<&[u8]>,
     ) -> Result<()> {
+        self.clone_to_with_pin_attempts(backup, label, current_mgmt_key, piv::PIN_RETRIES)
+    }
+
+    pub fn clone_to_with_pin_attempts<D: SmartCard>(
+        &mut self,
+        backup: D,
+        label: &str,
+        current_mgmt_key: Option<&[u8]>,
+        pin_attempts: u8,
+    ) -> Result<()> {
         let now = (self.clock)();
         let mut bp = Piv::new(backup);
         let (serial, fw) = identify(&mut bp)?;
@@ -673,7 +694,7 @@ impl<C: SmartCard> Session<C> {
         }
         check_committed(&mut self.piv, u.committed)?;
         check_committed(&mut bp, None)?;
-        let kk = provision_card(&mut bp, serial, fw, label, current_mgmt_key, u.p.as_slice(), now)?;
+        let kk = provision_card(&mut bp, (serial, fw), label, current_mgmt_key, u.p.as_slice(), now, pin_attempts)?;
         u.vault.known_keys.push(kk);
         self.bump()?;
         let u = self.state.as_mut().ok_or(Error::Locked)?;

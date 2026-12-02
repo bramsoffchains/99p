@@ -331,6 +331,7 @@ public sealed class EditView : View
 
 public sealed class SettingsView : View
 {
+    readonly TextBlock passwordAttemptLimit = Text("", 13, bold: true);
     readonly ComboBox storageMode = StorageModePicker();
     readonly TextBlock storageDetail = Small("");
 
@@ -354,7 +355,8 @@ public sealed class SettingsView : View
         storageMode.SelectionChanged += (_, _) => ChangeStorageMode();
 
         var body = Stack(16,
-            Group("Security", Pad(lockRow)),
+            Group("Security", Pad(lockRow), Pad(Stack(4, passwordAttemptLimit,
+                Small("Set the failed password attempt limit during vault setup or when cloning to a new YubiKey.")))),
             Group("Browser", Action("Add the browser extension", "Logins offered and filled right in the page, in Chrome or Edge.", ExtensionSetup)),
             Group("Vault storage", Pad(Labelled("storage mode", Stack(6, storageMode, storageDetail)))),
             Group("Protect your vault",
@@ -378,6 +380,9 @@ public sealed class SettingsView : View
 
     public override void Update()
     {
+        passwordAttemptLimit.Text = Model.PasswordAttempts?.Limit is { } limit
+            ? $"Failed password attempt limit · {limit}"
+            : "Failed password attempt limit unavailable";
         var capacity = Model.Capacity;
         storageMode.IsEnabled = capacity != null && !Model.Busy;
         storageMode.SelectedIndex = capacity == null ? -1 : capacity.Mode == "single" ? 1 : 0;
@@ -618,12 +623,16 @@ public sealed class BackupView : View
         foreach (var c in plugged)
         {
             var label = Field($"Backup {c.Serial}");
+            var attempts = Field((Model.PasswordAttempts?.Limit ?? byte.MaxValue).ToString());
+            var clone = Button("Clone this vault onto it", async () =>
+            {
+                if (ParsePasswordAttemptLimit(attempts) is { } limit && await Model.CloneTo(c, label.Text.Trim(), limit))
+                    await Refresh();
+            });
+            attempts.TextChanged += (_, _) => clone.IsEnabled = ParsePasswordAttemptLimit(attempts) != null;
             UIElement action = c.HasVault
                 ? Button("Sync", async () => { await Model.Sync(c); await Refresh(); })
-                : Stack(6, Labelled("name", label), Button("Clone this vault onto it", async () =>
-                {
-                    if (await Model.CloneTo(c, label.Text.Trim())) await Refresh();
-                }));
+                : Stack(6, Labelled("name", label), PasswordAttemptLimitField(attempts), clone);
 
 
             others.Children.Add(Card(Pad(Stack(6,

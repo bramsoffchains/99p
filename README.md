@@ -61,8 +61,8 @@ everything else it already does for you. So 99passwords puts the vault there.
 - Your vault is encrypted and stored in the YubiKey's memory, nowhere else.
 - Opening it needs two things at once: your master password and a touch of
   the key. Someone with only one of them gets nothing.
-- The YubiKey itself checks each password attempt and locks after 255 wrong
-  ones, so nobody can sit and guess, not even with the key in hand.
+- The YubiKey enforces the failed password limit. Choose 1–255 attempts
+  during setup or when cloning to a fresh key. Setup defaults to 255.
 - The vault is encrypted with ChaCha20-Poly1305, a widely used standard
   (RFC 8439) that also protects TLS 1.3 and WireGuard. It is fast and safe
   on any CPU.

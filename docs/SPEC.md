@@ -51,7 +51,7 @@ user already has.
 | `0x5FC210`..`0x5FC217` | Bank A, chunks 0..7 |
 | `0x5FC220`..`0x5FC227` | Bank B, chunks 0..7 |
 | Slot `0x82` | P-256 vault key, PIN policy ALWAYS, touch policy ALWAYS |
-| PIN | 8 characters derived from the passphrase (§5.1), 255 tries |
+| PIN | 8 characters derived from the passphrase (§5.1), 1–255 attempts per key (default 255) |
 | PUK | blocked at provisioning: there is no way to reset the PIN |
 
 - `OBJ_MAX = 3052` is the maximum bytes stored per object (the value inside
@@ -209,7 +209,7 @@ private key.
 1. Read the active bank (§9.3) without touching the card or using the PIN.
 2. `P`, then `PIN` (§5.1).
 3. VERIFY `PIN`. A wrong passphrase is refused here, before any touch, and
-   costs one of the 255 tries (`Error::WrongPin { tries_left }`; the app
+   costs one of the 1–255 attempts per key (default 255) (`Error::WrongPin { tries_left }`; the app
    shows the count after 10 wrong ones). At 0 the PIN is blocked (`Error::PinBlocked`) for good:
    the PUK is blocked too, so the vault on this card is lost.
 4. `Z = GENERAL AUTHENTICATE ECDH(slot 0x82, E)`, right after the VERIFY
@@ -394,10 +394,10 @@ management key authentication.
    otherwise the default PIN must verify). If not, stop: the user resets PIV
    (`99p piv-reset <serial>`) or uses another key.
 5. Create the salt; derive `P` and `PIN`.
-6. Authenticate the management key, VERIFY `123456`, SET PIN RETRIES 255 / 1
+6. Authenticate the management key, VERIFY `123456`, SET PIN RETRIES with the selected PIN retry limit and one PUK try
    (this resets PIN and PUK to the defaults, which is why it comes first),
    send one wrong PUK so the PUK is **blocked**, and change the PIN to `PIN`.
-   With no PUK, nothing can reset the PIN: the 255th wrong passphrase bricks
+   With no PUK, nothing can reset the PIN: exhausting PIN attempts bricks
    the vault on this card (the PIV application can still be reset, empty).
 7. Generate the P-256 key (PIN always, touch always). Store `Q_card`.
 8. Create the vault: random `vault_uuid` and `vault_secret`.
@@ -482,7 +482,7 @@ that the failure is detected (`NoValidVault`), not silently mixed.
 - **Clone**: keep the unlocked source YubiKey connected and insert the
   second key. Check that the source is current and the destination has no
   vault before provisioning. Provision B with the source's `P` and derived
-  PIN, give B its own 255 tries, and add B to `known_keys`. Save to B
+  PIN, give B the selected retry limit (the app suggests the source limit when known), and add B to `known_keys`. Save to B
   wrapped to `Q_B`, then update A so it knows about B. The clone shares the
   source `vault_uuid`, KDF ID and salt, so the same passphrase unlocks both.
 - **Sync**: check that the cards share the `vault_uuid`, KDF ID and salt.
@@ -548,6 +548,12 @@ when they were written, which is acceptable.
 The desktop apps use `p99_provision_with_bank_mode` for the chosen layout
 at setup and `p99_set_single_bank` for a confirmed change on an unlocked
 vault. The original `p99_provision` ABI continues to select A/B mode.
+
+Provision and clone options accept 1–255 PIN attempts. The older C ABI
+entry points use 255. Retries belong to each physical YubiKey and a correct
+password restores its counter. Settings shows the configured limit on
+hardware that can report it. Existing keys retain their limit. To set a
+different limit, provision or clone a fresh key.
 
 ### 11.3 Entry JSON (`p99_upsert_entry`)
 
@@ -819,7 +825,7 @@ rewrite a live card's PIN during the migration.
 | Steals the Mac, no YubiKey | favicon cache (opaque), prefs | anything in the vault |
 | Malware on the Mac, key plugged in, vault locked | **the ciphertext** (PIV data objects are readable without PIN) | `Z`: ECDH needs the PIN and a touch |
 | Same, vault unlocked | process memory, so everything (same-user code execution is out of scope); clipboard | |
-| Steals the YubiKey | ciphertext, unlimited touches, **255 passphrase guesses** checked by the card, then the vault on it is gone | `Z` for any guess the card refuses, so no offline guessing |
+| Steals the YubiKey | ciphertext, unlimited touches, **up to its configured limit of passphrase guesses** checked by the card, then the vault on it is gone | `Z` for any guess the card refuses, so no offline guessing |
 | Extracts the key from the chip (lab attack, firmware bug) | `Z`, then offline guessing at SHA-256 speed | nothing, if the passphrase is weak |
 | Network | nothing; the core has no network code | |
 
@@ -828,7 +834,7 @@ rewrite a live card's PIN during the migration.
    bank and every guess after that ran offline (ECDH is linear, so no public
    tweak to `E` can force one touch per guess). Now the PIN is derived from
    the passphrase and the key has PIN policy ALWAYS, so each guess must be
-   checked by the card, which blocks after 255 wrong ones. The touch still
+   checked by the card, which blocks after the configured number of consecutive wrong ones. The touch still
    defends against remote attackers, who can now neither touch nor know the
    PIN.
 2. **Blocked PUK and memory-hard derivation.** Provisioning blocks the PUK,
@@ -839,7 +845,7 @@ rewrite a live card's PIN during the migration.
 3. `P` stays in the KEK (`HKDF(Z || P)`). Obtaining `Z` alone does not open
    the vault.
 
-4. **Denial of service**: anyone holding the card can make 255 wrong guesses,
+4. **Denial of service**: anyone holding the card can exhaust the configured PIN retry limit,
    which blocks the PIN, and reset the PIV application, which destroys the
    vault. Mitigation: synced backup keys and `.99p` exports.
 5. Writing objects needs the management key, which only exists inside the
@@ -869,7 +875,7 @@ rewrite a live card's PIN during the migration.
    policy is offered on the firmware (we use ALWAYS).
 5. Management key default and algorithm on fw 5.7 (AES-192) versus 5.4 to 5.6
    (3DES), and metadata `05` default flag.
-6. SET PIN RETRIES 255 / 1 and blocking the PUK with one wrong try, then
+6. SET PIN RETRIES with the selected PIN retry limit and one PUK try and blocking the PUK with one wrong try, then
    VERIFY and ECDH with PIN policy ALWAYS (fw 5.7.4).
 7. Speed of a full 24 KB save (8 chained PUT DATA plus read-back) and of an
    unlock including the touch.
