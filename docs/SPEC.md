@@ -759,6 +759,12 @@ rewrite a live card's PIN during the migration.
 - CSV, Chrome-compatible: `name,url,username,password,note`, plus an optional
   `otpauth` column. Import also accepts the 1Password and Bitwarden CSV column
   names.
+- CSV export writes every saved Website for each live login. The quoted
+  `url` cell separates addresses with line breaks. Standard saved hostnames
+  become HTTPS URLs and exact WebsiteOrigin values keep their ports.
+  Some third-party importers expect a single URL per cell. The 99passwords
+  JSON export retains all entry fields.
+
 - JSON (own schema, `"format":"99p-v1"`), lossless.
   `{"format":"99p-v1","exported_at":n,"entries":[{"id":"<16 hex>","kind":"login|card|note|custom|identity",
   "name","hosts":[],"created_at","updated_at","deleted","fields":[{"kind":"username|password|totp|card_number|

@@ -276,9 +276,9 @@ fn totp_uri(e: &Entry, value: &[u8]) -> Option<String> {
     }))
 }
 
-/// Chrome-compatible CSV (`name,url,username,password,note,otpauth`) of live
-/// logins. Lossy: cards, custom fields and extra hosts are left out; use JSON
-/// for a full export. Returns the CSV and how many entries were left out.
+/// CSV (`name,url,username,password,note,otpauth`) of live logins. Multiple
+/// websites are separated by line breaks within the `url` cell. Use JSON for
+/// a full export including other item types and custom fields.
 pub fn export_csv(entries: &[Entry]) -> (Zeroizing<String>, usize) {
     let mut out = Zeroizing::new(String::from("name,url,username,password,note,otpauth\n"));
     let mut left_out = 0;
@@ -287,11 +287,12 @@ pub fn export_csv(entries: &[Entry]) -> (Zeroizing<String>, usize) {
             left_out += 1;
             continue;
         }
-        let url = e
-            .hosts
-            .first()
-            .map(|h| format!("https://{h}/"))
-            .unwrap_or_default();
+        let mut websites: Vec<_> = e.hosts.iter().map(|h| format!("https://{h}/")).collect();
+        websites.extend(e.fields.iter()
+            .filter(|f| f.kind == FieldKind::WebsiteOrigin)
+            .filter_map(|f| std::str::from_utf8(&f.value).ok())
+            .map(str::to_owned));
+        let urls = websites.join("\n");
         let otp = e
             .fields
             .iter()
@@ -299,7 +300,7 @@ pub fn export_csv(entries: &[Entry]) -> (Zeroizing<String>, usize) {
             .and_then(|f| totp_uri(e, &f.value));
         let cells = [
             e.name.as_str(),
-            &url,
+            &urls,
             field_text(e, FieldKind::Username).unwrap_or(""),
             field_text(e, FieldKind::Password).unwrap_or(""),
             field_text(e, FieldKind::Note).unwrap_or(""),
@@ -778,7 +779,7 @@ mod tests {
         assert_eq!(back.entries.len(), 1);
         let e = &back.entries[0];
         assert_eq!(e.name, "Git \"Hub\", Inc");
-        assert_eq!(e.hosts, ["github.com"]);
+        assert_eq!(e.hosts, ["github.com", "gist.github.com"]);
         assert_eq!(pw(e), Some("p\nw,\"x\""));
         let orig = sample();
         let t = |e: &Entry| {
@@ -790,5 +791,30 @@ mod tests {
                 .clone()
         };
         assert_eq!(t(e), t(&orig[0]));
+    }
+
+    #[test]
+    fn csv_roundtrips_every_website_in_one_login_row() {
+        let mut e = sample().remove(0);
+        let origins = ["https://storage.example.com:8443", "https://storage.example.com:9443"];
+        for origin in origins {
+            e.fields.push(text_field(FieldKind::WebsiteOrigin, origin));
+        }
+        for hosts in [vec!["storage.example.com".into(), "app.example.com".into()], vec![]] {
+            e.hosts = hosts;
+            let (csv, _) = export_csv(std::slice::from_ref(&e));
+            let rows = parse_csv(&csv).unwrap();
+            assert_eq!(rows.len(), 2, "all URLs belong to the same row");
+            assert!(rows[1].1[1].ends_with(&origins.join("\n")));
+            let back = import_csv(&csv, 5).unwrap();
+            assert!(back.skipped.is_empty());
+            assert_eq!(back.entries.len(), 1);
+            assert_eq!(back.entries[0].hosts, e.hosts);
+            assert_eq!(pw(&back.entries[0]), pw(&e));
+            let imported_origins: Vec<_> = back.entries[0].fields.iter()
+                .filter(|f| f.kind == FieldKind::WebsiteOrigin)
+                .map(|f| std::str::from_utf8(&f.value).unwrap()).collect();
+            assert_eq!(imported_origins, origins);
+        }
     }
 }
