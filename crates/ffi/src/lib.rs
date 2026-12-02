@@ -815,10 +815,9 @@ pub unsafe extern "C" fn p99_import_bitwarden(
         }
         unsafe { session(s) }?.vault()?;
         let data = unsafe { bytes(data, len) }?;
-        if !unsafe { bytes(password, password_len) }?.is_empty() {
-            return Err(Error::Invalid("plain Bitwarden JSON does not use a password"));
-        }
-        let imp = p99_core::bitwarden::import(data).map_err(|e| match e {
+        let password = unsafe { bytes(password, password_len) }?;
+        let imp = p99_core::bitwarden::import(data, password).map_err(|e| match e {
+            Error::Decrypt => Error::Invalid("the Bitwarden export password is wrong or the file is corrupted"),
             Error::Format(reason) | Error::Unsupported(reason) => Error::Invalid(reason),
             e => e,
         })?;

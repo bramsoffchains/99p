@@ -347,7 +347,7 @@ public sealed class SettingsView : View
             Group("Bring passwords in",
                 Action("Restore a backup file", "Merge a .99p backup into this vault.", RestoreBackup),
                 Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther),
-                Action("Import Bitwarden JSON", "Logins from a plain Bitwarden JSON export.", ImportBitwarden)),
+                Action("Import Bitwarden JSON", "Logins from a plain or password-protected Bitwarden export.", ImportBitwarden)),
             Group("Take passwords out",
                 Action("Export to another app", "An unencrypted CSV or JSON file, for moving to another password manager.", ExportOther)),
             Small($"99passwords {typeof(SettingsView).Assembly.GetName().Version?.ToString(3)} for Windows · MIT licence"));
@@ -481,7 +481,25 @@ public sealed class SettingsView : View
     async void ImportBitwarden()
     {
         if (Model.Busy || OpenPath("Bitwarden JSON (*.json)|*.json") is not { } path) return;
-        if (await Model.ImportFile(path, "") is { } r)
+        var pass = Secret();
+        var win = new Window
+        {
+            Title = "Import Bitwarden JSON", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = PanelWindow.Current, ShowInTaskbar = false,
+        };
+        win.Content = new Border
+        {
+            Padding = new Thickness(16), Width = 380,
+            Child = Stack(10,
+                Text(Path.GetFileName(path), 13, bold: true),
+                Small("For an encrypted file, choose Password protected when exporting from Bitwarden. Leave the password blank for plain JSON."),
+                Labelled("export password", pass),
+                Button("Import logins", () => win.DialogResult = true)),
+        };
+        if (PanelWindow.Modal(() => win.ShowDialog()) != true) { pass.Clear(); return; }
+        string password = pass.Password;
+        pass.Clear();
+        if (await Model.ImportFile(path, password) is { } r)
             ShowImportResult(r, bitwarden: true);
     }
 

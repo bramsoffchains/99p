@@ -2,23 +2,31 @@
 
 use std::collections::HashSet;
 
+use aes::Aes256;
+use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
+use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
 use crate::error::{Error, Result};
-use crate::interop::{Import, parse_totp};
+use crate::interop::{Import, b64_decode, parse_totp};
 use crate::json::{self, Value};
 use crate::model::{Entry, EntryKind, Field, FieldKind};
-use crate::{crypto, host};
+use crate::{SecretBytes, crypto, host};
 
 pub const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
 const FORMAT: Error = Error::Format("invalid Bitwarden JSON export");
+const KDF_LIMITS: Error = Error::Unsupported("Bitwarden export KDF parameters outside supported bounds");
 
-/// Parses an unencrypted Bitwarden JSON export.
-pub fn import(data: &[u8]) -> Result<Import> {
+/// The password is the exact UTF-8 export password. Plain JSON needs none.
+pub fn import(data: &[u8], password: &[u8]) -> Result<Import> {
     if data.len() > MAX_EXPORT_BYTES {
         return Err(Error::Invalid("Bitwarden JSON files must be at most 16 MiB"));
     }
     let doc = parse(data)?;
     match doc.get("encrypted") {
-        Some(Value::Bool(true)) => Err(Error::Unsupported("export plain JSON from Bitwarden for this import")),
+        Some(Value::Bool(true)) => open_encrypted(&doc, password),
         None | Some(Value::Bool(false)) => import_logins(&doc),
         _ => Err(FORMAT),
     }
@@ -43,6 +51,83 @@ fn array<'a>(parent: &'a Value, key: &str) -> Result<&'a [Value]> {
         Some(Value::Array(values)) => Ok(values),
         _ => Err(FORMAT),
     }
+}
+
+fn open_encrypted(doc: &Value, password: &[u8]) -> Result<Import> {
+    match doc.get("passwordProtected") {
+        Some(Value::Bool(true)) => {}
+        None | Some(Value::Bool(false)) => {
+            return Err(Error::Unsupported("Bitwarden account-restricted export. Re-export as Password protected or plain JSON"));
+        }
+        _ => return Err(FORMAT),
+    }
+    if password.is_empty() {
+        return Err(Error::Invalid("enter the Bitwarden export password"));
+    }
+    let salt = string(doc, "salt")?.filter(|s| !s.is_empty() && s.len() <= 128).ok_or(FORMAT)?;
+    let check = string(doc, "encKeyValidation_DO_NOT_EDIT")?
+        .filter(|s| !s.is_empty() && s.len() <= 512).ok_or(FORMAT)?;
+    let data = string(doc, "data")?.filter(|s| !s.is_empty()).ok_or(FORMAT)?;
+    let master = derive_key(doc, password, salt.as_bytes())?;
+    let stretch = Hkdf::<Sha256>::from_prk(master.as_slice()).map_err(|_| FORMAT)?;
+    let mut enc_key = SecretBytes::zeroed(32);
+    let mut mac_key = SecretBytes::zeroed(32);
+    stretch.expand(b"enc", enc_key.as_mut_slice()).map_err(|_| FORMAT)?;
+    stretch.expand(b"mac", mac_key.as_mut_slice()).map_err(|_| FORMAT)?;
+    open_string(check, enc_key.as_slice(), mac_key.as_slice(), |_| Ok(()))?;
+    open_string(data, enc_key.as_slice(), mac_key.as_slice(), |plain| {
+        let doc = parse(plain)?;
+        match doc.get("encrypted") {
+            None | Some(Value::Bool(false)) => import_logins(&doc),
+            _ => Err(FORMAT),
+        }
+    })
+}
+
+fn derive_key(doc: &Value, password: &[u8], salt: &[u8]) -> Result<SecretBytes> {
+    let param = |name| doc.get(name).and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok()).ok_or(KDF_LIMITS);
+    let rounds = param("kdfIterations")?;
+    // The KDF uses the UTF-8 text of the salt as stored in the file.
+    match param("kdfType")? {
+        0 if (5_000..=2_000_000).contains(&rounds) => {
+            let mut key = SecretBytes::zeroed(32);
+            pbkdf2::pbkdf2_hmac::<Sha256>(password, salt, rounds, key.as_mut_slice());
+            Ok(key)
+        }
+        1 if (2..=10).contains(&rounds) => {
+            let memory = param("kdfMemory")?;
+            let lanes = param("kdfParallelism")?;
+            if !(16..=1024).contains(&memory) || !(1..=16).contains(&lanes) {
+                return Err(KDF_LIMITS);
+            }
+            let params = argon2::Params::new(memory * 1024, rounds, lanes, Some(32))
+                .map_err(|_| KDF_LIMITS)?;
+            crypto::argon2id_key(password, &crypto::sha256(&[salt]), params)
+        }
+        _ => Err(KDF_LIMITS),
+    }
+}
+
+fn open_string<T>(
+    encoded: &str, enc_key: &[u8], mac_key: &[u8], read: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<T> {
+    let encoded = encoded.strip_prefix("2.").ok_or(Error::Unsupported("Bitwarden export cipher"))?;
+    let mut parts = encoded.split('|');
+    let iv = b64_decode(parts.next().ok_or(FORMAT)?)?;
+    let mut data = Zeroizing::new(b64_decode(parts.next().ok_or(FORMAT)?)?);
+    let tag = b64_decode(parts.next().ok_or(FORMAT)?)?;
+    if parts.next().is_some() || iv.len() != 16 || tag.len() != 32 || data.is_empty() || data.len() % 16 != 0 {
+        return Err(FORMAT);
+    }
+    // Authenticate IV and ciphertext before trying to decrypt or unpad.
+    let mut mac = Hmac::<Sha256>::new_from_slice(mac_key).map_err(|_| FORMAT)?;
+    mac.update(&iv);
+    mac.update(&data);
+    mac.verify_slice(&tag).map_err(|_| Error::Decrypt)?;
+    let plain = cbc::Decryptor::<Aes256>::new_from_slices(enc_key, &iv).map_err(|_| FORMAT)?
+        .decrypt_padded::<Pkcs7>(&mut data).map_err(|_| Error::Decrypt)?;
+    read(plain)
 }
 
 fn import_logins(doc: &Value) -> Result<Import> {

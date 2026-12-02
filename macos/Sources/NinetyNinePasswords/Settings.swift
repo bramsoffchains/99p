@@ -244,34 +244,64 @@ struct SettingsView: View {
     }
 
     @ViewBuilder var importOther: some View {
-        VStack(spacing: 0) {
-            IntentRow(icon: "doc.text", title: "CSV", detail: "Exports from 1Password, Bitwarden or Chrome.") {
-                Task { await chooseImportFile(types: [.commaSeparatedText, .plainText]) }
+        if let url = importURL {
+            bitwardenImportForm(url)
+        } else {
+            VStack(spacing: 0) {
+                IntentRow(icon: "doc.text", title: "CSV", detail: "Exports from 1Password, Bitwarden or Chrome.") {
+                    Task { await chooseImportFile(types: [.commaSeparatedText, .plainText]) }
+                }
+                Divider()
+                IntentRow(icon: "doc.badge.plus", title: "Bitwarden JSON",
+                          detail: "Logins from plain or password-protected exports.") {
+                    Task { await chooseImportFile(types: [.json], bitwarden: true) }
+                }
+                Divider()
+                IntentRow(icon: "doc", title: "99passwords JSON", detail: "An unencrypted 99passwords export.") {
+                    Task { await chooseImportFile(types: [.json]) }
+                }
             }
-            Divider()
-            IntentRow(icon: "doc.badge.plus", title: "Bitwarden JSON",
-                      detail: "Logins from a plain Bitwarden JSON export.") {
-                Task { await chooseImportFile(types: [.json], bitwarden: true) }
-            }
-            Divider()
-            IntentRow(icon: "doc", title: "99passwords JSON", detail: "An unencrypted 99passwords export.") {
-                Task { await chooseImportFile(types: [.json]) }
-            }
+            .card()
+            .disabled(model.busy)
         }
-        .card()
-        .disabled(model.busy)
         if let report = importResult { importSummary(report.result, bitwarden: report.bitwarden) }
     }
 
     func chooseImportFile(types: [UTType], bitwarden: Bool = false) async {
         guard let url = await Files.open(types: types), intent == .importOther else { return }
         importResult = nil
-        let result = if bitwarden {
-            await model.importBitwarden(url, exportPassword: "")
+        if bitwarden {
+            importURL = url
         } else {
-            await model.importPlain(url)
+            let result = await model.importPlain(url)
+            if intent == .importOther, let result { importResult = (result, false) }
         }
-        if intent == .importOther, let result { importResult = (result, bitwarden) }
+    }
+
+    @ViewBuilder func bitwardenImportForm(_ url: URL) -> some View {
+        Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+        labelledField("export password") {
+            SecureField("Leave blank for plain JSON", text: $importPass).fieldBackground()
+        }
+        HStack {
+            Button("Choose a different file") { resetImport() }
+                .buttonStyle(PillButtonStyle(prominent: false))
+            Spacer()
+            if model.busy { ProgressView().controlSize(.small) }
+            Button("Import logins") {
+                let password = importPass
+                importPass = ""
+                Task {
+                    let result = await model.importBitwarden(url, exportPassword: password)
+                    if intent == .importOther, importURL == url, let result {
+                        importResult = (result, true)
+                        resetImport()
+                    }
+                }
+            }
+            .buttonStyle(PillButtonStyle())
+        }
+        .disabled(model.busy)
     }
 
     @ViewBuilder var exportOther: some View {

@@ -51,12 +51,16 @@ pub fn derive_passphrase_key(id: u8, pass: &[u8], salt: &[u8; 16]) -> Result<Sec
         Ok(params) => params,
         Err(_) => panic!("invalid Argon2id profile"),
     };
-    let blocks = PARAMS.block_count();
+    argon2id_key(pass, salt, PARAMS)
+}
+
+pub(crate) fn argon2id_key(pass: &[u8], salt: &[u8], params: Params) -> Result<SecretBytes> {
+    let blocks = params.block_count();
     let mut memory = Zeroizing::new(Vec::new());
     memory.try_reserve_exact(blocks).map_err(|_| Error::Invalid("insufficient memory for Argon2id"))?;
     memory.resize(blocks, Block::default());
     let mut key = SecretBytes::zeroed(32);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, PARAMS)
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into_with_memory(pass, salt, key.as_mut_slice(), &mut memory[..])
         .map_err(|_| Error::Invalid("Argon2id derivation failed"))?;
     Ok(key)
