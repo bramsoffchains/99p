@@ -20,6 +20,7 @@ public struct VaultError: Error, Equatable, LocalizedError {
 
     public var isCardRemoved: Bool { code == P99_ERR_CARD_REMOVED.rawValue }
     public var isLocked: Bool { code == P99_ERR_LOCKED.rawValue }
+    public var isCapacity: Bool { code == P99_ERR_CAPACITY.rawValue }
     public var isWrongPin: Bool { code == P99_ERR_WRONG_PIN.rawValue }
 
     public var errorDescription: String? {
@@ -253,10 +254,10 @@ public final class Session {
     }
 
     /// The passphrase is NFC-normalised here, as SPEC §5.1 requires.
-    public static func provision(_ reader: String, passphrase: String, label: String) throws -> Session {
+    public static func provision(_ reader: String, passphrase: String, label: String, singleBank: Bool = false) throws -> Session {
         var p: OpaquePointer?
         try withBytes(passphrase.precomposedStringWithCanonicalMapping) { b, n in
-            try check(p99_provision(reader, b, n, label, &p))
+            try check(p99_provision_with_bank_mode(reader, b, n, label, singleBank, &p))
         }
         return Session(p!, reader: reader)
     }
@@ -339,6 +340,10 @@ public final class Session {
 
     public func capacity() throws -> Capacity {
         try JSONDecoder().decode(Capacity.self, from: take { p99_capacity(ptr, $0) })
+    }
+
+    public func setSingleBank(_ singleBank: Bool) throws {
+        try check(p99_set_single_bank(ptr, singleBank))
     }
 
     // MARK: backup keys

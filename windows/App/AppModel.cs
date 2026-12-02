@@ -215,14 +215,14 @@ public sealed class AppModel
         Notify();
     }
 
-    public async void Provision(CardInfo card, string passphrase, string label)
+    public async void Provision(CardInfo card, string passphrase, string label, bool singleBank)
     {
         Busy = true;
         Error = null;
         Notify();
         try
         {
-            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label));
+            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label, singleBank));
             CloseSession();
             Attach(s);
             Cards = await vault.Run(Vault.ListCards);
@@ -234,6 +234,32 @@ public sealed class AppModel
         catch (Exception e) { Show(e); }
         Busy = false;
         Notify(true);
+    }
+
+    public async void SetSingleBank(bool singleBank)
+    {
+        if (session is not { } s || Screen != Screen.Unlocked || Busy) return;
+        Busy = true;
+        Error = null;
+        Touch();
+        Notify();
+        try
+        {
+            var updated = await vault.Run(() =>
+            {
+                s.SetSingleBank(singleBank);
+                return s.Capacity();
+            });
+            if (session != s || Screen != Screen.Unlocked) return;
+            Capacity = updated;
+            Flash(singleBank ? "Single-bank storage enabled" : "A/B storage enabled");
+        }
+        catch (VaultException e) when (!singleBank && e.Code == P99Status.Capacity)
+        {
+            Error = "The vault could not fit in A/B mode.";
+        }
+        catch (Exception e) { Show(e); }
+        finally { Busy = false; Notify(); }
     }
 
     public void Lock()

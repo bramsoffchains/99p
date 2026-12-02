@@ -2,6 +2,27 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VaultKit
 
+struct VaultStorageModePicker: View {
+    @Binding var singleBank: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            labelledField("storage mode") {
+                Picker("Storage mode", selection: $singleBank) {
+                    Text("A/B").tag(false)
+                    Text("Single bank").tag(true)
+                }
+                .labelsHidden()
+            }
+            Text(singleBank
+                 ? "Up to 47 KiB. An interrupted save can make the vault unreadable. Keep an encrypted backup."
+                 : "Up to 23 KiB. Saves alternate between banks so an interrupted save can be recovered.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 // MARK: - Settings, export and import
 
 /// What the user wants to do, each with its own page.
@@ -24,6 +45,7 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @Local private var intent: TransferIntent?
     @AppStorage(AppModel.autoLockKey) private var autoLock = 5
+    @Local private var pendingSingleBank: Bool?
     // Encrypted .99p
     @Local private var withRecovery = false
     @Local private var recoveryKey: String?
@@ -94,6 +116,11 @@ struct SettingsView: View {
                           detail: "Logins offered and filled right in the page.") { model.route = .extensionSetup }
             }
         }
+        if let capacity = model.capacity {
+            group("Vault storage") {
+                storageMode(current: capacity.mode == "single")
+            }
+        }
         group("Protect your vault") {
             IntentRow(icon: "key.horizontal", title: "Clone my YubiKey",
                       detail: "Copy the vault to a second YubiKey and keep it somewhere safe.") { model.route = .backup }
@@ -113,6 +140,31 @@ struct SettingsView: View {
                       detail: "An unencrypted CSV or JSON file, for moving to another password manager.") { intent = .exportOther }
         }
         about
+    }
+
+    func storageMode(current: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VaultStorageModePicker(singleBank: Binding(
+                get: { pendingSingleBank ?? current },
+                set: { pendingSingleBank = $0 == current ? nil : $0 }
+            ))
+            if let pending = pendingSingleBank, pending != current {
+                Text("Save an encrypted backup first and leave the YubiKey plugged in until the change finishes.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Cancel") { pendingSingleBank = nil }
+                        .buttonStyle(PillButtonStyle(prominent: false))
+                    Button("Change storage mode") {
+                        pendingSingleBank = nil
+                        model.setSingleBank(pending)
+                    }
+                    .buttonStyle(PillButtonStyle())
+                }
+            }
+        }
+        .padding(14)
+        .disabled(model.busy)
     }
 
     var version: String {

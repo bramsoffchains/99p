@@ -189,12 +189,14 @@ final class AppModel: ObservableObject {
         pinTriesLeft = try? await vault.run { try s.pinTriesLeft() }
     }
 
-    func provision(_ card: CardInfo, passphrase: String, label: String) {
+    func provision(_ card: CardInfo, passphrase: String, label: String, singleBank: Bool) {
         busy = true
         error = nil
         Task {
             do {
-                let s = try await vault.run { try Session.provision(card.id, passphrase: passphrase, label: label) }
+                let s = try await vault.run {
+                    try Session.provision(card.id, passphrase: passphrase, label: label, singleBank: singleBank)
+                }
                 closeSession()
                 attach(s)
                 cards = (try? Vault.listCards()) ?? []
@@ -207,6 +209,31 @@ final class AppModel: ObservableObject {
                 show(error)
             }
             busy = false
+        }
+    }
+
+    func setSingleBank(_ singleBank: Bool) {
+        guard let s = session, screen == .unlocked, !busy else { return }
+        busy = true
+        error = nil
+        touch()
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await vault.run {
+                    try s.setSingleBank(singleBank)
+                    return try s.capacity()
+                }
+                guard session === s, screen == .unlocked else { return }
+                capacity = updated
+                flash(singleBank ? "Single-bank storage enabled" : "A/B storage enabled")
+            } catch {
+                if !singleBank, (error as? VaultError)?.isCapacity == true {
+                    self.error = "The vault could not fit in A/B mode."
+                } else {
+                    show(error)
+                }
+            }
         }
     }
 

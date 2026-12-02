@@ -292,12 +292,12 @@ public sealed unsafe class Session
         return new Session(p, reader);
     }
 
-    public static Session Provision(string reader, string passphrase, string label)
+    public static Session Provision(string reader, string passphrase, string label, bool singleBank = false)
     {
         IntPtr s = IntPtr.Zero;
         Vault.WithPassphrase(passphrase, (b, n) =>
         {
-            Vault.Check(Native.p99_provision(reader, (byte*)b, n, label, out s));
+            Vault.Check(Native.p99_provision_with_bank_mode(reader, (byte*)b, n, label, singleBank, out s));
             return true;
         });
         return new Session(s, reader);
@@ -370,6 +370,8 @@ public sealed unsafe class Session
         Vault.Check(Native.p99_capacity(ptr, out var b));
         return Vault.TakeJson<Capacity>(b);
     }
+
+    public void SetSingleBank(bool singleBank) => Vault.Check(Native.p99_set_single_bank(ptr, singleBank));
 
     // MARK: favicons (SPEC §10)
 

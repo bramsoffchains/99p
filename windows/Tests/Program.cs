@@ -110,8 +110,14 @@ static void WrongPinAndProvision()
     s.Unlock("correct horse battery staple"); // resets the counter
     s.Close();
 
-    var fresh = Session.Provision("mock:1", "Tr0ub4dor & 3", "Backup");
+    const string passphrase = "Tr0ub4dor & 3";
+    var fresh = Session.Provision("mock:1", passphrase, "Backup", singleBank: true);
     Assert(fresh.IsUnlocked && fresh.Entries().Count == 0, "new vault is empty and unlocked");
+    Assert(fresh.Capacity().Mode == "single", "new vault uses single-bank storage");
+    fresh.SetSingleBank(false);
+    fresh.Lock();
+    fresh.Unlock(passphrase);
+    Assert(fresh.Capacity().Mode == "ab", "updated storage mode survives unlock");
     fresh.Close();
     Assert(Vault.ListCards().Single(c => c.Id == "mock:1").HasVault, "provisioned card has a vault");
 }

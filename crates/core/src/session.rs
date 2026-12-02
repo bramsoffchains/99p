@@ -344,10 +344,18 @@ impl<C: SmartCard> Session<C> {
 
     /// Creates a new vault on a fresh card (SPEC §8).
     pub fn provision(card: C, pass: &[u8], opts: &ProvisionOptions) -> Result<Self> {
-        Self::provision_with_kdf(card, pass, opts, crypto::KDF_CURRENT)
+        Self::provision_with_bank_mode(card, pass, opts, false)
     }
 
-    fn provision_with_kdf(card: C, pass: &[u8], opts: &ProvisionOptions, kdf_id: u8) -> Result<Self> {
+    pub fn provision_with_bank_mode(
+        card: C, pass: &[u8], opts: &ProvisionOptions, single_bank: bool,
+    ) -> Result<Self> {
+        Self::provision_with_kdf(card, pass, opts, single_bank, crypto::KDF_CURRENT)
+    }
+
+    fn provision_with_kdf(
+        card: C, pass: &[u8], opts: &ProvisionOptions, single_bank: bool, kdf_id: u8,
+    ) -> Result<Self> {
         let mut s = Self::open(card)?;
         let now = (s.clock)();
         let salt = crypto::random_bytes()?;
@@ -366,7 +374,7 @@ impl<C: SmartCard> Session<C> {
             created_at: now,
             head: crypto::random_bytes()?,
             ancestors: Vec::new(),
-            settings: Settings::default(),
+            settings: Settings { single_bank, ..Settings::default() },
             entries: Vec::new(),
             known_keys: vec![kk],
             extra: Vec::new(),
@@ -597,6 +605,15 @@ impl<C: SmartCard> Session<C> {
         self.mutate(|v, _| v.settings = settings)
     }
 
+    pub fn set_single_bank(&mut self, single_bank: bool) -> Result<()> {
+        let mut settings = self.vault()?.settings.clone();
+        if settings.single_bank == single_bank {
+            return Ok(());
+        }
+        settings.single_bank = single_bank;
+        self.update_settings(settings)
+    }
+
     pub fn capacity(&self) -> Result<Capacity> {
         let u = self.unlocked()?;
         let body = zeroize::Zeroizing::new(codec::encode_vault(&u.vault));
@@ -741,7 +758,7 @@ mod kdf_tests {
         let new_pass = b"new synthetic passphrase";
         let opts = ProvisionOptions::default();
         let mut legacy = Session::provision_with_kdf(
-            MockYubiKey::new(9010), old_pass, &opts, crypto::KDF_HKDF,
+            MockYubiKey::new(9010), old_pass, &opts, false, crypto::KDF_HKDF,
         ).unwrap();
         let mut item = Entry::new(EntryKind::Login, "Example").unwrap();
         item.hosts.push("example.com".into());

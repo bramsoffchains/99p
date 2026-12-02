@@ -41,6 +41,9 @@ internal static unsafe class Native
     [DllImport(Lib, CallingConvention = CC)]
     public static extern P99Status p99_provision([MarshalAs(UnmanagedType.LPUTF8Str)] string reader, byte* pass, nuint passLen,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? label, out IntPtr session);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_provision_with_bank_mode([MarshalAs(UnmanagedType.LPUTF8Str)] string reader, byte* pass, nuint passLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label, [MarshalAs(UnmanagedType.U1)] bool singleBank, out IntPtr session);
 
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_unlock(IntPtr s, byte* pass, nuint passLen);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_pin_tries(IntPtr s, out uint left);
@@ -56,6 +59,8 @@ internal static unsafe class Native
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_upsert_entry(IntPtr s, byte* json, nuint len, out ulong id);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_delete_entry(IntPtr s, ulong id);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_capacity(IntPtr s, out P99Buf json);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_set_single_bank(IntPtr s, [MarshalAs(UnmanagedType.U1)] bool singleBank);
 
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_known_keys(IntPtr s, out P99Buf json);
     [DllImport(Lib, CallingConvention = CC)]

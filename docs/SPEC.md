@@ -61,15 +61,17 @@ user already has.
 - **A/B mode** (default): bank capacity 8 × 3052 = 24,416 bytes of image.
   After the 216-byte header and 1 KiB padding the ciphertext can be at most
   23 KiB (23,552 bytes), which is 23,536 bytes of compressed plaintext.
-- **Single-bank mode** (explicit opt-in, manifest flag): one bank spans
+- **Single-bank mode** (core setting and manifest flag): one bank spans
   `0x5FC210..17` then `0x5FC220..27`, 16 chunks, 48,832 bytes, so up to 47 KiB
-  of ciphertext. Writes overwrite the live vault and are **not tear-safe**; the
-  UI must say so and recommend a synced backup key.
+  of ciphertext. Writes overwrite the live bank and can leave it unreadable
+  if interrupted. Select a mode during desktop setup or change it under
+  **Settings → Vault storage** after unlocking. Use a verified backup
+  for a vault configured with single-bank storage.
 - Measured (core `benchmark` test): 500 logins with 20-character random
   passwords, one in five with TOTP, need about 26 KB of ciphertext when their
   timestamps differ, so an A/B bank holds roughly 450 such entries. A bulk
-  import (shared timestamps) of 500 still fits A/B. Beyond that, single-bank
-  mode is the documented opt-in.
+  import (shared timestamps) of 500 still fits A/B in this benchmark.
+  Capacity varies with the data and available PIV storage.
 - Measured (core `capacity` test, saving one item at a time until full):
 
   | Content | A/B | Single-bank |
@@ -83,10 +85,11 @@ user already has.
 - If a write runs out of NVM partway (`6A84`) and may have overlapped the
   committed image, the core tries to restore the original bytes before
   returning the error. The same card transaction covers both operations.
-- The UI capacity meter shows `image_len / bank_capacity`. Warn at 80%. When a
-  save would not fit, refuse it and offer single-bank mode. The core reports
-  `Error::Capacity`; a `6A84` from the card (NVM full because of other
-  certificates) is reported the same way.
+- The UI capacity indicator uses the binary sizes of the padded ciphertext
+  and the layout's ciphertext limit. Additional PIV certificates or objects
+  may consume storage before that limit is reached. A raw body over 1 MiB,
+  a ciphertext over the layout limit, or a card reporting NVM full (`6A84`)
+  yields `Error::Capacity`.
 
 Capacity errors distinguish the bank-image size cap, the 1 MiB uncompressed
 body limit and physical PIV storage exhaustion. The desktop apps report the
@@ -470,27 +473,32 @@ that the failure is detected (`NoValidVault`), not silently mixed.
 
 - Every card has its own non-exportable slot-0x82 key and its own management
   key. All of them are listed in `known_keys`, inside the vault.
-- **Clone** (vault unlocked from card A, card B inserted): provision B (§8.1,
-  steps 1 to 7, with the session's `P`, so B gets the same derived PIN and
-  its own 255 tries), add B to `known_keys`, save to B (wrapped to `Q_B`), then save
-  to A so A knows about B. Both carry the same `vault_uuid`, salt and
-  passphrase. Only one card needs to be inserted at a time: the app keeps the
-  unlocked vault in RAM and prompts "insert backup key".
-- **On plug-in** of a card with the same `vault_uuid` while unlocked, read its
-  manifest (no touch). If its revision ≥ ours, unlocking it costs one touch.
-  Compare heads:
+- **Clone**: keep the unlocked source YubiKey connected and insert the
+  second key. Check that the source is current and the destination has no
+  vault before provisioning. Provision B with the source's `P` and derived
+  PIN, give B its own 255 tries, and add B to `known_keys`. Save to B
+  wrapped to `Q_B`, then update A so it knows about B. The clone shares the
+  source `vault_uuid`, KDF ID and salt, so the same passphrase unlocks both.
+- **Sync**: check that the cards share the `vault_uuid`, KDF ID and salt.
+  Recheck that the unlocked source card still matches its session snapshot.
+  Decrypt the other card's loaded image with one touch, then compare heads
+  to determine whether a write is needed. Both vaults must be writable:
   - same head: in sync;
   - their head is in our `ancestors`: they are stale, so offer "update backup";
   - our head is in their `ancestors`: we are stale, so adopt theirs;
   - otherwise they have **diverged**: merge.
+  Clones use the source's storage mode. A stale key adopts the newer
+  vault's settings when synced. A divergent merge uses the mode on the
+  key that initiated sync.
 - **Merge**: union of entries by `id`. For the same id, the higher `updated_at`
   wins; on a tie, the lexicographically greater TLV encoding wins
   (deterministic). Tombstones take part like entries, so deletions propagate.
   `known_keys` are unioned by serial, keeping the record with the greater
   `added_at`. The new head's `ancestors` start with both old heads. Tombstones
   older than 365 days are pruned on save.
-- `last_synced_rev` is updated for each card written in the session. The UI
-  shows backup keys that are more than N revisions behind.
+- `last_synced_rev` is interpreted in the active card's revision numbering.
+  The app uses it to show when a backup is behind. Independent cards can
+  have different bank revisions even when their vault contents are in sync.
 
 ## 10. Favicon cache
 
@@ -530,6 +538,10 @@ when they were written, which is acceptable.
   `p99_pin_tries` reads the count without using one. `p99_provision` creates a vault (§8.1) and returns an unlocked
   session. `p99_mock_enable` / `p99_mock_set_present` drive in-memory cards
   for development and UI tests; they never touch real hardware.
+
+The desktop apps use `p99_provision_with_bank_mode` for the chosen layout
+at setup and `p99_set_single_bank` for a confirmed change on an unlocked
+vault. The original `p99_provision` ABI continues to select A/B mode.
 
 ### 11.3 Entry JSON (`p99_upsert_entry`)
 

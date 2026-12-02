@@ -315,6 +315,9 @@ public sealed class EditView : View
 
 public sealed class SettingsView : View
 {
+    readonly ComboBox storageMode = StorageModePicker();
+    readonly TextBlock storageDetail = Small("");
+
     public SettingsView(AppModel m) : base(m)
     {
         var p = Prefs.Current;
@@ -332,10 +335,12 @@ public sealed class SettingsView : View
         DockPanel.SetDock(autoLock, Dock.Right);
         lockRow.Children.Add(autoLock);
         lockRow.Children.Add(Stack(2, Text("Auto-lock", 13, bold: true), Small("Locks the vault when you haven't used it for a while.")));
+        storageMode.SelectionChanged += (_, _) => ChangeStorageMode();
 
         var body = Stack(16,
             Group("Security", Pad(lockRow)),
             Group("Browser", Action("Add the browser extension", "Logins offered and filled right in the page, in Chrome or Edge.", ExtensionSetup)),
+            Group("Vault storage", Pad(Labelled("storage mode", Stack(6, storageMode, storageDetail)))),
             Group("Protect your vault",
                 Action("Clone my YubiKey", "Copy the vault to a second YubiKey and keep it somewhere safe.", () => Model.Go(new Route.Backup())),
                 Action("Save a backup file", "An encrypted file only your YubiKeys and master password can open.", SaveBackup)),
@@ -352,6 +357,25 @@ public sealed class SettingsView : View
         d.Children.Add(header);
         d.Children.Add(Scroll(body));
         Root = d;
+    }
+
+    public override void Update()
+    {
+        var capacity = Model.Capacity;
+        storageMode.IsEnabled = capacity != null && !Model.Busy;
+        storageMode.SelectedIndex = capacity == null ? -1 : capacity.Mode == "single" ? 1 : 0;
+        storageDetail.Text = capacity == null ? "" : StorageModeDetail(capacity.Mode == "single");
+    }
+
+    void ChangeStorageMode()
+    {
+        if (!storageMode.IsEnabled || Model.Capacity is not { } capacity || storageMode.SelectedIndex < 0) return;
+        bool singleBank = storageMode.SelectedIndex == 1;
+        if (singleBank == (capacity.Mode == "single")) return;
+        Update();
+        string mode = singleBank ? "Single bank" : "A/B";
+        if (Confirm($"Switch storage to {mode}?\n\n{StorageModeDetail(singleBank)}\n\nSave an encrypted backup first and leave the YubiKey plugged in until the change finishes."))
+            Model.SetSingleBank(singleBank);
     }
 
     static StackPanel Group(string title, params UIElement[] rows) =>

@@ -47,16 +47,20 @@ public sealed class SetupView : View
     readonly PasswordBox pass = Secret(), confirm = Secret();
     readonly TextBlock mismatch = Small("The two master passwords don't match.", Danger);
     readonly TextBlock strength = Small("");
+    readonly ComboBox storageMode = StorageModePicker();
     bool started;
     readonly Grid host = new();
 
     public SetupView(AppModel m, CardInfo card) : base(m)
     {
         var name = Field("My YubiKey");
-        create = Button("Create vault", () => Model.Provision(card, pass.Password, name.Text.Trim()), full: true);
+        void Provision() => Model.Provision(card, pass.Password, name.Text.Trim(), storageMode.SelectedIndex == 1);
+        create = Button("Create vault", Provision, full: true);
         pass.PasswordChanged += (_, _) => Update();
         confirm.PasswordChanged += (_, _) => Update();
-        confirm.KeyDown += (_, e) => { if (e.Key == Key.Enter && create.IsEnabled) Model.Provision(card, pass.Password, name.Text.Trim()); };
+        confirm.KeyDown += (_, e) => { if (e.Key == Key.Enter && create.IsEnabled) Provision(); };
+        var storageDetail = Small(StorageModeDetail(false));
+        storageMode.SelectionChanged += (_, _) => storageDetail.Text = StorageModeDetail(storageMode.SelectedIndex == 1);
 
         var intro = Bottom(
             Stack(16,
@@ -76,7 +80,8 @@ public sealed class SetupView : View
                 Labelled("name", name),
                 Labelled("master password", Stack(6, pass, strength)),
                 Labelled("repeat master password", confirm),
-                mismatch),
+                mismatch,
+                Labelled("storage mode", Stack(6, storageMode, storageDetail))),
             create);
         intro.Tag = "intro";
         form.Tag = "form";
@@ -98,6 +103,7 @@ public sealed class SetupView : View
     {
         var p = pass.Password;
         create.IsEnabled = p.Length > 0 && p == confirm.Password && !Model.Busy;
+        storageMode.IsEnabled = !Model.Busy;
         mismatch.Visibility = confirm.Password.Length > 0 && p != confirm.Password ? Visibility.Visible : Visibility.Collapsed;
         var s = Strength.Of(p);
         strength.Text = p.Length == 0 ? "" : s.Label;
