@@ -214,7 +214,7 @@
     match.then(r => { if (field === el && r) setLocked(!!r.locked); });
     if (dismissed) return;
     if (mode === "signup" && role !== "otp" && role !== "identity") return offer([GENERATE]);
-    if (mode !== "login" && role !== "identity") return;
+    if (!["login", "username"].includes(mode) && role !== "identity") return;
     const r = await match;
     if (field !== el || !r) return;
     if (role === "identity") {

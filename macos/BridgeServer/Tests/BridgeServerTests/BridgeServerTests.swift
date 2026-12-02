@@ -99,11 +99,12 @@ final class Client {
         let origin = "https://github.com:8443"
         var firstStep = base
         firstStep["origin"] = origin
-        let originRequest = FillRequest(firstStep)
-        XCTAssertEqual(originRequest?.mode, .login)
-        XCTAssertEqual(originRequest?.site.matches(hosts: ["github.com"], origins: []), false)
-        XCTAssertEqual(originRequest?.site.matches(hosts: [], origins: ["https://github.com:8444"]), false)
-        XCTAssertEqual(originRequest?.site.matches(hosts: [], origins: [origin]), true)
+        firstStep["mode"] = "username"
+        let usernameRequest = FillRequest(firstStep)
+        XCTAssertEqual(usernameRequest?.mode, .username)
+        XCTAssertEqual(usernameRequest?.site.matches(hosts: ["github.com"], origins: []), false)
+        XCTAssertEqual(usernameRequest?.site.matches(hosts: [], origins: ["https://github.com:8444"]), false)
+        XCTAssertEqual(usernameRequest?.site.matches(hosts: [], origins: [origin]), true)
         XCTAssertEqual(r?.site.matches(hosts: [], origins: [origin]), false)
         XCTAssertEqual(BrowserSite.fromWebsite(origin + "/login")?.website, origin)
         XCTAssertNil(BrowserSite.fromWebsite("http://github.com:8443"))

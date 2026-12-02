@@ -136,8 +136,8 @@ async function startFill(tab, entryId, force, documentId, senderUrl, selection) 
       return;
     }
     await fillDocument(target, reqId, site.origin, {
-      username: reply.username || null, password: reply.password || null,
-      totp: reply.totp || null,
+      username: reply.username || null, password: probe.mode === "username" ? null : reply.password || null,
+      totp: probe.mode === "username" ? null : reply.totp || null,
       identity: probe.mode === "identity" ? reply.identity || null : null, signup: probe.mode === "signup",
     }, true);
   } catch {

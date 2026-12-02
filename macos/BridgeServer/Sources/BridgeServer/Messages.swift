@@ -52,7 +52,7 @@ public struct BrowserSite: Equatable {
 
 /// A validated `fill_request` from the extension (SPEC §12.2).
 public struct FillRequest: Equatable {
-    public enum Mode: String { case login, signup, totp, identity }
+    public enum Mode: String { case login, username, signup, totp, identity }
 
     public let reqId: String
     public let mode: Mode

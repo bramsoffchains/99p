@@ -432,7 +432,7 @@ public sealed class AppModel
         FillMatches = new();
         // Picked in the field dropdown: fill that login (if it really is one
         // of this site's logins) or identity without the panel.
-        if (request.EntryId is { } id && request.Mode is (FillRequest.Kind.Login or FillRequest.Kind.Identity)
+        if (request.EntryId is { } id && request.Mode is (FillRequest.Kind.Login or FillRequest.Kind.Username or FillRequest.Kind.Identity)
             && Screen == Screen.Unlocked)
         {
             _ = PickDirect(request, id);
@@ -514,6 +514,8 @@ public sealed class AppModel
             reply(new FillReply.Identity(IdentityFields(e.Fields.Select(f => (f.Kind, f.Value)))));
         else if (req.Mode == FillRequest.Kind.Totp)
             reply(new FillReply.Fill(null, null, (await Totp(e))?.Code));
+        else if (req.Mode == FillRequest.Kind.Username)
+            reply(new FillReply.Fill(e.Username, null, null));
         else
         {
             var pw = e.Fields.FindIndex(f => f.Kind == FieldKind.Password);

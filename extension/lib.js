@@ -45,12 +45,15 @@ const P99 = (() => {
       else if (otp.length) mode = "totp";
       else if (identity.length >= 2 || (identity.length === 1 && identity[0].key === "email")) mode = "identity";
     }
+    if ((mode === "login" || mode === null) && !current.length && !fresh.length && !otp.length &&
+        users.some(i => form.fields[i].type === "username")) mode = "username";
     const pws = mode === "signup" ? [...current, ...fresh].sort((a, b) => a - b)
       : mode === "login" ? [...current, ...fresh].slice(0, 1) : mode === "change" ? current.slice(0, 1) : [];
     // The username is the last one before the password (login), else the first.
     const before = users.filter(i => !pws.length || i < pws[0]);
     let user = null;
     if (mode === "signup") user = users.length ? users[0] : null;
+    else if (mode === "username") user = users.find(i => form.fields[i].type === "username") ?? null;
     else if (mode === "login" || mode === "change") user = before.length ? before[before.length - 1] : users.length ? users[0] : null;
     return {
       mode, passwords: pws, otp: otp.length ? otp[0] : null,

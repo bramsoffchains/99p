@@ -623,12 +623,14 @@ Extension to app:
   `{"type":"opened","req_id":"o1"}` once it is shown. The extension sends
   this from the explicit **Open 99passwords** menu action in a top-frame
   HTTPS document. It carries no site or credential data.
-- `{"type":"fill_request","req_id":"r1","mode":"login"|"signup"|"totp"|"identity","host":"github.com","origin":"https://github.com","username":"optional","favicon_png":"base64, optional"}`
+- `{"type":"fill_request","req_id":"r1","mode":"login"|"username"|"signup"|"totp"|"identity","host":"github.com","origin":"https://github.com","username":"optional","favicon_png":"base64, optional"}`
   - The service worker derives the destination from Chrome's content-script
     sender URL and document ID, or the tab URL for toolbar and shortcut
     requests. The app validates and displays the canonical HTTPS origin
     and matches the saved website as defined in §6.6. Identity fills remain
     limited to the default HTTPS port.
+  - `username` fills the first step with only the account name. After the
+    page advances, make a separate request for the password.
   - App reply: `{"type":"fill","req_id":"r1","host":"github.com","origin":"https://github.com","username":"…","password":"…","totp":"123456"}`,
     `{"type":"cancel","req_id":"r1"}` or `{"type":"error","req_id":"r1","code":"locked"}`.
   - For `signup`, the app shows Create Login with the generator; "Fill & Save"

@@ -34,12 +34,16 @@ HTTPS sites for the inline controls and toolbar dot. Autofill itself uses
 the top frame on HTTPS. For logins and one-time codes, save the exact
 hostname for port 443 or the full origin for another port, such as
 `https://example.com:8443`, in the entry's **Website** field. Hidden
-**Bitwarden URI** fields do not grant fill access. Add `www.` and subdomain variants separately.
+**Bitwarden URI** fields do not grant fill access. On multi-step sign-ins,
+choose the login on the username step, continue on the site, then choose
+it again for the password. Add `www.` and subdomain variants separately.
 The `key` in
 `manifest.json` pins the extension id to `bjppeeoihhidakjbpmbpmhcddcebiieg`
 wherever the folder lives (it is the e2e test key in `e2e/test-key.txt`; the
 extension is never packed with a private key). The app allows that id and writes the native host manifest for
 it at launch.
+
+See the [v0.1.5 release notes](../docs/releases/v0.1.5.md).
 
 Tests: `node --test extension/test/*.test.js`. Detection on sample pages in
 Chromium: `node extension/e2e/detect.js`. End-to-end in Chromium, with the

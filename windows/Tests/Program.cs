@@ -161,7 +161,7 @@ static void FillRequestParsing()
         msg["origin"] = origin;
         Assert(FillRequest.Parse(msg) == null, "canonical HTTPS origin required");
     }
-    var firstStep = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"https://github.com:8443"}""");
+    var firstStep = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"username","host":"github.com","origin":"https://github.com:8443"}""");
     var site = FillRequest.Parse(firstStep)?.Site;
     Assert(site is { HasExplicitPort: true } && site.Matches([], ["https://github.com:8443"]), "exact HTTPS origin allowed");
     Assert(!site!.Matches(["github.com"], ["https://github.com:8444"]), "default and different ports excluded");

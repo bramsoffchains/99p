@@ -296,7 +296,7 @@ final class AppModel: ObservableObject {
         fillMatches = []
         // Picked in the field dropdown: fill that login (if it really is one
         // of this site's logins) or identity without the panel.
-        if let id = request.entryId, request.mode == .login || request.mode == .identity, screen == .unlocked {
+        if let id = request.entryId, request.mode == .login || request.mode == .username || request.mode == .identity, screen == .unlocked {
             Task {
                 let picks = request.mode == .identity ? await identities() : await matchingLogins(request.site)
                 if let e = picks.first(where: { $0.id == id }), fill?.reqId == request.reqId {
@@ -367,6 +367,8 @@ final class AppModel: ObservableObject {
                 reply(.identity(identityFields(e.fields.map { (kind: $0.kind, value: $0.value) })))
             } else if req.mode == .totp {
                 reply(.fill(username: nil, password: nil, totp: await totp(e)?.code))
+            } else if req.mode == .username {
+                reply(.fill(username: e.username, password: nil, totp: nil))
             } else {
                 let pw = e.fields.firstIndex { $0.kind == FieldKind.password }
                 let password: String? = pw == nil ? nil : await reveal(e, field: pw!)

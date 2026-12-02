@@ -19,6 +19,7 @@ const otherOrigin = base + ":9443";
 
 const PAGES = {
   "/login": `<form><input name="login" autocomplete="username"><input type="password" name="pw"></form>`,
+  "/username": `<form action="/password"><label for="username">Username</label><input id="username" name="username" autocomplete="username"><button>Continue</button></form>`,
   "/password": `<form><input type="password" name="pw" autocomplete="current-password"></form>`,
   "/signup": `<form><input type="email" autocomplete="email"><input type="password" autocomplete="new-password"><input type="password" autocomplete="new-password"></form>`,
   "/otp": `<form><input autocomplete="one-time-code"></form>`,
@@ -75,6 +76,7 @@ async function main() {
     if (m.type !== "fill_request") return null;
     if (!approved) return { v: 1, type: "cancel", req_id: m.req_id };
     const reply = { v: 1, type: "fill", req_id: m.req_id, host: m.host, origin: m.origin };
+    if (m.mode === "username") return { ...reply, username: "alice" };
     if (m.mode === "login" && m.entry_id === "9") return { ...reply, username: "alice@work.example", password: "work-pw" };
     if (m.mode === "login") return { ...reply, username: "alice", password: "hunter2" };
     if (m.mode === "signup" && cancelSignup) {
@@ -234,12 +236,14 @@ async function main() {
     assert.deepStrictEqual(Object.keys(open).sort(), ["req_id", "type", "v"]);
     assert.strictEqual(await page.inputValue("input[name=pw]"), "");
 
+    await clickIcon("/username", "input[name=username]", ["ArrowDown", "Enter"], undefined, approvedOrigin);
+    await page.waitForFunction(() => document.querySelector("input[name=username]").value === "alice");
     await fill("/password", approvedOrigin);
     assert.strictEqual(await page.inputValue("input[name=pw]"), "hunter2");
     await fill("/login", otherOrigin);
     assert.strictEqual(await page.inputValue("input[name=pw]"), "");
     assert.deepStrictEqual(app.seen.filter(m => m.type === "fill_request" && m.origin !== base)
-      .map(m => [m.origin, m.mode]), [[approvedOrigin, "login"], [otherOrigin, "login"]]);
+      .map(m => [m.origin, m.mode]), [[approvedOrigin, "username"], [approvedOrigin, "login"], [otherOrigin, "login"]]);
 
     // The toolbar dot asks only "is there a login for this origin?".
     const matches = app.seen.filter(m => m.type === "has_match");

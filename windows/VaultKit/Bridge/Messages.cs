@@ -55,7 +55,7 @@ public sealed class BrowserSite
 /// A validated `fill_request` from the extension.
 public sealed record FillRequest
 {
-    public enum Kind { Login, Signup, Totp, Identity }
+    public enum Kind { Login, Username, Signup, Totp, Identity }
 
     public required string ReqId { get; init; }
     public required Kind Mode { get; init; }
@@ -79,7 +79,7 @@ public sealed record FillRequest
         if (string.IsNullOrEmpty(reqId) || reqId.Length > 64) return null;
         Kind? mode = Msg.Str(m, "mode") switch
         {
-            "login" => Kind.Login, "signup" => Kind.Signup,
+            "login" => Kind.Login, "username" => Kind.Username, "signup" => Kind.Signup,
             "totp" => Kind.Totp, "identity" => Kind.Identity, _ => null,
         };
         if (mode is null || BrowserSite.FromMessage(m) is not { } site ||
