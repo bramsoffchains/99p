@@ -10,10 +10,10 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::interop::{Import, b64_decode, parse_totp};
+use crate::interop::{Import, add_website, b64_decode, parse_totp};
 use crate::json::{self, Value};
 use crate::model::{Entry, EntryKind, Field, FieldKind};
-use crate::{SecretBytes, crypto, host};
+use crate::{SecretBytes, crypto};
 
 pub const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
 const FORMAT: Error = Error::Format("invalid Bitwarden JSON export");
@@ -180,11 +180,10 @@ fn login(item: &Value) -> Result<Option<Entry>> {
     }
     for u in array(login, "uris")? {
         if let Some(uri) = string(u, "uri")?.filter(|s| !s.trim().is_empty()) {
-            if let Some(host) = autofill_host(uri, u.get("match")) {
-                if !entry.hosts.contains(&host) {
-                    entry.hosts.push(host);
-                }
-            } else {
+            // Exact URL, Starts with, Regex and Never cannot become site-wide rules.
+            let matchable = matches!(u.get("match"), None | Some(Value::Null))
+                || matches!(u.get("match").and_then(Value::as_u64), Some(0 | 1));
+            if !matchable || !add_website(uri, &mut entry.hosts, &mut entry.fields) {
                 entry.fields.push(custom(FieldKind::CustomSecret, "Bitwarden URI", uri));
             }
         }
@@ -214,24 +213,6 @@ fn item_id(id: Option<&str>) -> Result<u64> {
     uuid.make_ascii_lowercase();
     let digest = crypto::sha256(&[b"99p/v1/bitwarden/item-id", &uuid]);
     Ok(u64::from_le_bytes(digest[..8].try_into().unwrap()))
-}
-
-fn autofill_host(uri: &str, mode: Option<&Value>) -> Option<String> {
-    // Exact URL, Starts with, Regex and Never cannot be represented by a host.
-    if !matches!(mode, None | Some(Value::Null)) && !matches!(mode.and_then(Value::as_u64), Some(0 | 1)) {
-        return None;
-    }
-    let uri = uri.trim();
-    let (scheme, rest) = uri.split_once("://").unwrap_or(("https", uri));
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return None;
-    }
-    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let bare = !authority.contains('@')
-        && if authority.starts_with('[') { authority.ends_with(']') } else { !authority.contains(':') };
-    bare.then(|| host::normalize(uri).ok()).flatten()
-        .filter(|h| h.contains('.') || h.starts_with('[') || h == "localhost")
 }
 
 fn custom(kind: FieldKind, name: &str, value: &str) -> Field {

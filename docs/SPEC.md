@@ -788,11 +788,13 @@ rewrite a live card's PIN during the migration.
   counts from 5,000 to 2,000,000 or Argon2id settings of 2–10 passes,
   16–1,024 MiB and 1–16 lanes.
 - Map login names, usernames, passwords, supported TOTP codes, notes
-  and text, hidden and boolean fields. Unsupported OTP strings and
-  URIs that cannot be safely represented by a host become protected
-  custom fields. Default, base-domain and host URI rules can produce
-  exact web hostnames for 99passwords. Preserve explicit URL, prefix,
-  regex, never, port-specific and non-web URIs as protected fields.
+  and text, hidden and boolean fields. Default, base-domain and host URI rules
+  can produce multiple Website values per login. Use exact hostnames for
+  standard HTTPS and exact WebsiteOrigin values for non-default HTTPS ports.
+  Paths, queries and fragments are omitted for these rules. Deduplicate equivalent
+  Website values while keeping different hostnames and ports distinct. Preserve
+  unsupported OTP strings and URIs with exact URL, prefix, regex or never rules,
+  non-web schemes or unrepresentable ports as protected custom fields.
 - Skip non-login, trashed, malformed, duplicate-ID and passkey-only
   items. Passkeys, attachments, password history, organisation and
   folder metadata do not transfer. A login with a Bitwarden UUID uses
