@@ -13,9 +13,13 @@ const { startFakeApp } = require("./fake-app.js");
 const ROOT = path.resolve(__dirname, "../..");
 const BRIDGE = path.join(ROOT, "target/debug/99p-bridge");
 const EXT_ID = "bjppeeoihhidakjbpmbpmhcddcebiieg"; // fixed by the test key below
+const base = "https://example.com";
+const approvedOrigin = base + ":8443";
+const otherOrigin = base + ":9443";
 
 const PAGES = {
   "/login": `<form><input name="login" autocomplete="username"><input type="password" name="pw"></form>`,
+  "/password": `<form><input type="password" name="pw" autocomplete="current-password"></form>`,
   "/signup": `<form><input type="email" autocomplete="email"><input type="password" autocomplete="new-password"><input type="password" autocomplete="new-password"></form>`,
   "/otp": `<form><input autocomplete="one-time-code"></form>`,
   "/join": `<h1>Create your account</h1><form><input name="first" placeholder="First name"><input type="email" name="email" placeholder="Email">` +
@@ -59,42 +63,44 @@ async function main() {
       onOpen?.(m);
       return { v: 1, type: "opened", req_id: m.req_id };
     }
-    if (m.type === "has_match" && locked) return { v: 1, type: "has_match", req_id: m.req_id, match: false, locked: true, logins: [] };
+    const approved = m.origin === base || m.origin === approvedOrigin;
+    if (m.type === "has_match" && (locked || !approved))
+      return { v: 1, type: "has_match", req_id: m.req_id, origin: m.origin, match: false, locked, logins: [] };
     if (m.type === "has_match") {
-      return { v: 1, type: "has_match", req_id: m.req_id, match: true, locked: false,
+      return { v: 1, type: "has_match", req_id: m.req_id, origin: m.origin, match: true, locked: false,
         logins: [{ id: "7", name: "Personal", username: "alice" }, { id: "9", name: "Work", username: "alice@work.example" }],
         identities: [{ id: "12", name: "Ada Lovelace" }] };
     }
     if (m.type === "generate") return { v: 1, type: "generate", req_id: m.req_id, password: "Gen-from-app-1" };
     if (m.type !== "fill_request") return null;
-    const base = { v: 1, type: "fill", req_id: m.req_id, host: m.host };
-    if (m.mode === "login" && m.entry_id === "9") return { ...base, username: "alice@work.example", password: "work-pw" };
-    if (m.mode === "login") return { ...base, username: "alice", password: "hunter2" };
+    if (!approved) return { v: 1, type: "cancel", req_id: m.req_id };
+    const reply = { v: 1, type: "fill", req_id: m.req_id, host: m.host, origin: m.origin };
+    if (m.mode === "login" && m.entry_id === "9") return { ...reply, username: "alice@work.example", password: "work-pw" };
+    if (m.mode === "login") return { ...reply, username: "alice", password: "hunter2" };
     if (m.mode === "signup" && cancelSignup) {
       return [{ v: 1, type: "fill_preview", req_id: m.req_id, host: m.host, password: "Regen-in-app-2" },
         { v: 1, type: "fill_preview", req_id: m.req_id, host: "evil.example", password: "wrong-host" },
         { v: 1, type: "cancel", req_id: m.req_id }];
     }
-    if (m.mode === "signup") return { ...base, username: m.username || "new@example.com", password: m.password || "Gen-erated-1" };
+    if (m.mode === "signup") return { ...reply, username: m.username || "new@example.com", password: m.password || "Gen-erated-1" };
     if (m.mode === "identity") {
-      return { ...base, identity: { first_name: "Ada", last_name: "Lovelace", email: "ada@example.com",
+      return { ...reply, identity: { first_name: "Ada", last_name: "Lovelace", email: "ada@example.com",
         street: "1 Analytical Way\nFlat 2", postcode: "N1 9GU", country: "GB" } };
     }
-    return { ...base, totp: "123456" };
+    return { ...reply, totp: "123456" };
   });
 
   // Real pages have more than the form (a lone `body > form` reads as a page wrapper).
   const web = http.createServer((q, r) => r.end(`<!doctype html><body><header><a href="/">Example</a></header><main>${PAGES[q.url] || ""}</main><footer>Example Inc.</footer></body>`));
   await new Promise(r => web.listen(0, "127.0.0.1", r));
   const local = `http://127.0.0.1:${web.address().port}`;
-  const base = "https://example.com";
 
   const ctx = await chromium.launchPersistentContext(profile, {
     headless: true, channel: "chromium",
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
   });
   try {
-    await ctx.route(/^https:\/\/example\.com(?::5001)?\//, async route => {
+    await ctx.route(/^https:\/\/example\.com(?::8443|:9443)?\//, async route => {
       const url = new URL(route.request().url());
       await route.fulfill({ response: await ctx.request.get(local + url.pathname) });
     });
@@ -102,12 +108,12 @@ async function main() {
     if (!sw) sw = await ctx.waitForEvent("serviceworker");
     assert.ok(sw.url().startsWith(`chrome-extension://${EXT_ID}/`), sw.url());
     const page = await ctx.newPage();
-    const fill = async url => {
-      await page.goto(base + url);
+    const fill = async (url, siteOrigin = base) => {
+      await page.goto(siteOrigin + url);
       await sw.evaluate(async u => {
         const [tab] = await chrome.tabs.query({ url: u });
         await startFill(tab);
-      }, base + url);
+      }, siteOrigin + url);
     };
 
     await fill("/login");
@@ -222,19 +228,26 @@ async function main() {
 
     // Open still works on an HTTPS port where autofill is ineligible.
     const opened = new Promise(resolve => { onOpen = resolve; });
-    await clickIcon("/login", "input[name=login]", ["ArrowUp", "Enter"], undefined, base + ":5001");
+    await clickIcon("/login", "input[name=login]", ["ArrowUp", "Enter"], undefined, otherOrigin);
     const open = await Promise.race([opened, new Promise((_, reject) =>
       setTimeout(() => reject(new Error("The Open action did not reach the app")), 8000).unref())]);
     assert.deepStrictEqual(Object.keys(open).sort(), ["req_id", "type", "v"]);
     assert.strictEqual(await page.inputValue("input[name=pw]"), "");
 
-    // The toolbar dot asks only "is there a login for this host?".
+    await fill("/password", approvedOrigin);
+    assert.strictEqual(await page.inputValue("input[name=pw]"), "hunter2");
+    await fill("/login", otherOrigin);
+    assert.strictEqual(await page.inputValue("input[name=pw]"), "");
+    assert.deepStrictEqual(app.seen.filter(m => m.type === "fill_request" && m.origin !== base)
+      .map(m => [m.origin, m.mode]), [[approvedOrigin, "login"], [otherOrigin, "login"]]);
+
+    // The toolbar dot asks only "is there a login for this origin?".
     const matches = app.seen.filter(m => m.type === "has_match");
     assert.ok(matches.length > 0, "no has_match query");
-    for (const m of matches) assert.deepStrictEqual(Object.keys(m).sort(), ["host", "req_id", "type", "v"]);
+    for (const m of matches) assert.deepStrictEqual(Object.keys(m).sort(), ["host", "origin", "req_id", "type", "v"]);
     assert.ok(matches.every(m => m.host === "example.com"));
 
-    const reqs = app.seen.filter(m => m.type === "fill_request");
+    const reqs = app.seen.filter(m => m.type === "fill_request" && m.origin === base);
     assert.deepStrictEqual(reqs.map(m => m.mode), ["login", "signup", "totp", "identity", "login", "login", "signup", "login", "signup", "login", "identity", "signup", "login"]);
     assert.deepStrictEqual(reqs.map(m => m.entry_id), [undefined, undefined, undefined, undefined, "7", "7", undefined, "9", undefined, "7", "12", undefined, undefined]);
     const saved = reqs[6];

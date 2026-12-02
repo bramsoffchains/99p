@@ -154,12 +154,22 @@ static void FillRequestParsing()
     Assert(ok is { Host: "github.com", Mode: FillRequest.Kind.Login, Username: null, EntryId: "7" }, "valid login request");
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"evil.example","origin":"https://github.com"}""")) == null, "host must match origin");
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"file:///etc"}""")) == null, "HTTPS only");
-    foreach (var origin in new[] { "http://example.com", "https://example.com:8443", "https://example.com.", "https://example.com/login" })
+    foreach (var origin in new[] { "http://example.com", "https://example.com:443", "https://example.com:0",
+                                   "https://example.com:65536", "https://example.com.", "https://example.com/login" })
     {
         var msg = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"example.com"}""");
         msg["origin"] = origin;
         Assert(FillRequest.Parse(msg) == null, "canonical HTTPS origin required");
     }
+    var firstStep = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"https://github.com:8443"}""");
+    var site = FillRequest.Parse(firstStep)?.Site;
+    Assert(site is { HasExplicitPort: true } && site.Matches([], ["https://github.com:8443"]), "exact HTTPS origin allowed");
+    Assert(!site!.Matches(["github.com"], ["https://github.com:8444"]), "default and different ports excluded");
+    Assert(!ok!.Site.Matches([], ["https://github.com:8443"]), "custom origin does not authorise port 443");
+    Assert(BrowserSite.FromWebsite("https://github.com:8443/login")?.Website == "https://github.com:8443", "saved origin");
+    Assert(BrowserSite.FromWebsite("http://github.com:8443") == null, "custom port requires HTTPS");
+    firstStep["mode"] = "identity";
+    Assert(FillRequest.Parse(firstStep) == null, "identity fills remain on the default port");
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"steal","host":"github.com","origin":"https://github.com"}""")) == null, "known modes only");
     var login = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"a.com","origin":"https://a.com","password":"x","entry_id":"7a"}"""));
     Assert(login is { Password: null, EntryId: null }, "password only for signup, numeric entry ids only");
@@ -168,7 +178,7 @@ static void FillRequestParsing()
 
     var req = ok!;
     var fill = new FillReply.Fill("alice", "pw", null).Message(req);
-    Assert(fill.ToJsonString() == """{"v":1,"req_id":"r1","type":"fill","host":"github.com","username":"alice","password":"pw"}""", fill.ToJsonString());
+    Assert(fill.ToJsonString() == """{"v":1,"req_id":"r1","origin":"https://github.com","type":"fill","host":"github.com","username":"alice","password":"pw"}""", fill.ToJsonString());
     var id = new FillReply.Identity(new() { ["email"] = "ada@example.com" }).Message(req);
     Assert(id["identity"]!["email"]!.GetValue<string>() == "ada@example.com", "identity reply");
     Assert(new FillReply.Cancel().Message(req)["type"]!.GetValue<string>() == "cancel", "cancel reply");
@@ -335,9 +345,9 @@ sealed class FakeApp : IBridgeDelegate
 
     public void Cancel(string reqId) => Cancelled = reqId;
 
-    public void HasMatch(string host, Action<List<LoginSummary>, List<LoginSummary>, bool> reply)
+    public void HasMatch(BrowserSite site, Action<List<LoginSummary>, List<LoginSummary>, bool> reply)
     {
-        LastHost = host;
+        LastHost = site.Host;
         reply(new() { new("7", "GitHub", "octocat") }, new(), false);
     }
 

@@ -31,9 +31,11 @@ Load it unpacked from this folder at `chrome://extensions` or, on Windows,
 `edge://extensions`. Update the desktop app from the same checkout, reload
 the extension and refresh open login pages. The manifest requests access to
 HTTPS sites for the inline controls and toolbar dot. Autofill itself uses
-the top frame on default-port HTTPS and requires an exact saved hostname for
-logins and one-time codes. Add `www.` and subdomain variants as separate
-hosts on the entry when you use them. The `key` in
+the top frame on HTTPS. For logins and one-time codes, save the exact
+hostname for port 443 or the full origin for another port, such as
+`https://example.com:8443`, in the entry's **Website** field. Hidden
+**Bitwarden URI** fields do not grant fill access. Add `www.` and subdomain variants separately.
+The `key` in
 `manifest.json` pins the extension id to `bjppeeoihhidakjbpmbpmhcddcebiieg`
 wherever the folder lives (it is the e2e test key in `e2e/test-key.txt`; the
 extension is never packed with a private key). The app allows that id and writes the native host manifest for

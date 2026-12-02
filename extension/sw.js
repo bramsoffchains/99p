@@ -108,6 +108,7 @@ async function startFill(tab, entryId, force, documentId, senderUrl, selection) 
     const destination = await probeDocument(tab.id, documentId, reqId, site.origin, force, !!selection);
     if (!destination) return;
     ({ bound: target, probe } = destination);
+    if (probe.mode === "identity" && site.origin !== `https://${site.host}`) return;
 
     if (force === "signup" && probe.mode === "signup") {
       const genId = crypto.randomUUID();
@@ -121,7 +122,7 @@ async function startFill(tab, entryId, force, documentId, senderUrl, selection) 
     }
     if (probe.mode === "signup") {
       previews.set(reqId, msg => {
-        const password = P99.acceptPreview(msg, reqId, site.host);
+        const password = P99.acceptPreview(msg, reqId, site);
         msg.password = null;
         if (password) preview = preview.then(() =>
           fillDocument(target, reqId, site.origin, { password, signup: true }, false)).catch(() => {});
@@ -130,13 +131,14 @@ async function startFill(tab, entryId, force, documentId, senderUrl, selection) 
 
     reply = await request(P99.fillRequest(reqId, probe.mode, site, probe.username, await favicon(site.origin), entryId, probe.password));
     await preview;
-    if (!P99.acceptFill(reply, reqId, site.host)) {
+    if (!P99.acceptFill(reply, reqId, site)) {
       if (reply?.type === "error") console.warn("99passwords:", reply.code);
       return;
     }
     await fillDocument(target, reqId, site.origin, {
-      username: reply.username || null, password: reply.password || null, totp: reply.totp || null,
-      identity: reply.identity || null, signup: probe.mode === "signup",
+      username: reply.username || null, password: reply.password || null,
+      totp: reply.totp || null,
+      identity: probe.mode === "identity" ? reply.identity || null : null, signup: probe.mode === "signup",
     }, true);
   } catch {
     // The tab or the specific document may have closed while the prompt was open.
@@ -176,14 +178,14 @@ async function makeDotIcon() {
   return out;
 }
 
-const matchCache = new Map(); // host -> { at, result }
+const matchCache = new Map(); // origin -> { at, result }
 
-async function hasMatch(host, fresh) {
-  const hit = matchCache.get(host);
+async function hasMatch(site, fresh) {
+  const hit = matchCache.get(site.origin);
   if (!fresh && hit && Date.now() - hit.at < 5000) return hit.result;
   const reqId = crypto.randomUUID();
-  const result = P99.acceptHasMatch(await request(P99.hasMatchRequest(reqId, host), MATCH_TIMEOUT_MS), reqId);
-  matchCache.set(host, { at: Date.now(), result });
+  const result = P99.acceptHasMatch(await request(P99.hasMatchRequest(reqId, site), MATCH_TIMEOUT_MS), reqId, site);
+  matchCache.set(site.origin, { at: Date.now(), result });
   return result;
 }
 
@@ -198,17 +200,21 @@ async function setDot(tabId, on) {
   } catch { /* tab closed */ }
 }
 
-async function checkTab(tabId, fresh = false) {
+async function checkTab(tabId, fresh = false, senderOrigin) {
   let tab;
   try { tab = await chrome.tabs.get(tabId); } catch { return { match: false, locked: false }; }
   const site = P99.siteFromUrl(tab.url);
+  if (senderOrigin && site?.origin !== senderOrigin) return { match: false, locked: false };
   if (!site) { setDot(tabId, false); return { match: false, locked: false }; }
-  const r = await hasMatch(site.host, fresh);
+  const r = await hasMatch(site, fresh);
   // Only paint if the tab is still on that site.
   const now = await chrome.tabs.get(tabId).catch(() => null);
   const still = now && P99.siteFromUrl(now.url);
-  if (still && still.host === site.host) setDot(tabId, r.match);
-  return r;
+  if (still && still.origin === site.origin) {
+    setDot(tabId, r.match);
+    return r;
+  }
+  return { match: false, locked: false };
 }
 
 chrome.tabs.onActivated.addListener(({ tabId }) => { checkTab(tabId); });
@@ -239,7 +245,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "p99_has_match") {
-    checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [], identities: r.identities || [] }));
+    const site = P99.siteFromUrl(sender.url);
+    if (!site || !sender.documentId) return;
+    checkTab(sender.tab.id, false, site.origin).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [], identities: r.identities || [] }));
     return true;
   }
 });

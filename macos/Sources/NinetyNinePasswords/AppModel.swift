@@ -268,7 +268,9 @@ final class AppModel: ObservableObject {
             }
             entries = list
             // Identities fit any site, so an identity fill lists them all.
-            fillMatches = fill.map { request in (request.mode == .identity ? list : matches).filter { allowsFill($0, request) } } ?? []
+            fillMatches = fill.map { request in
+                (request.mode == .identity || request.site.hasExplicitPort ? list : matches).filter { allowsFill($0, request) }
+            } ?? []
             capacity = cap
             let hosts = Set(list.compactMap(\.hosts.first))
             let loaded: [String: Data] = try await vault.run {
@@ -296,7 +298,7 @@ final class AppModel: ObservableObject {
         // of this site's logins) or identity without the panel.
         if let id = request.entryId, request.mode == .login || request.mode == .identity, screen == .unlocked {
             Task {
-                let picks = request.mode == .identity ? await identities() : await matchingLogins(request.host)
+                let picks = request.mode == .identity ? await identities() : await matchingLogins(request.site)
                 if let e = picks.first(where: { $0.id == id }), fill?.reqId == request.reqId {
                     completeFill(e)
                 } else if fill?.reqId == request.reqId {
@@ -315,10 +317,15 @@ final class AppModel: ObservableObject {
     }
 
     /// For the extension's toolbar dot and field dropdown: the logins for `host`, best match first.
-    func matchingLogins(_ host: String) async -> [EntryInfo] {
+    func matchingLogins(_ site: BrowserSite) async -> [EntryInfo] {
         guard screen == .unlocked, let s = session else { return [] }
-        let found = (try? await vault.run { try s.entries(host: host) }) ?? []
-        return found.filter { $0.kind == EntryKind.login && $0.hosts.contains(host) }
+        let found = (try? await vault.run { try s.entries(host: site.hasExplicitPort ? nil : site.host) }) ?? []
+        return found.filter { matchesLogin($0, site) }
+    }
+
+    private func matchesLogin(_ entry: EntryInfo, _ site: BrowserSite) -> Bool {
+        entry.kind == EntryKind.login && site.matches(hosts: entry.hosts,
+            origins: entry.fields.compactMap { $0.kind == FieldKind.websiteOrigin ? $0.value : nil })
     }
 
     /// For identity fields in the extension's dropdown: every identity.
@@ -346,7 +353,7 @@ final class AppModel: ObservableObject {
 
     private func allowsFill(_ entry: EntryInfo, _ request: FillRequest) -> Bool {
         if request.mode == .identity { return entry.kind == EntryKind.identity }
-        return entry.kind == EntryKind.login && entry.hosts.contains(request.host)
+        return matchesLogin(entry, request.site)
             && (request.mode != .totp || entry.has_totp)
     }
 
@@ -450,7 +457,8 @@ final class AppModel: ObservableObject {
                 hidePanel()
             } else if draft.id == nil, let reply = fillReply, let request = fill,
                       (request.mode == .login || request.mode == .signup),
-                      draft.kind == EntryKind.login, draft.hosts.contains(request.host) {
+                      draft.kind == EntryKind.login, request.site.matches(hosts: draft.hosts,
+                          origins: draft.fields.filter { $0.kind == FieldKind.websiteOrigin }.map(\.value)) {
                 let value = { (k: Int) in draft.fields.first { $0.kind == k }?.value }
                 reply(.fill(username: value(FieldKind.username), password: value(FieldKind.password), totp: nil))
                 fill = nil

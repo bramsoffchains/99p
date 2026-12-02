@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
 using NinetyNine.VaultKit;
+using NinetyNine.VaultKit.Bridge;
 using static NinetyNine.App.Ui;
 
 namespace NinetyNine.App;
@@ -76,7 +77,7 @@ public sealed class EditView : View
             if (kind == EntryKind.Login && Model.Fill is { } req)
             {
                 name.Text = req.SiteName;
-                AddSite(req.Host);
+                AddSite(req.Site.Website);
                 if (req.Password != null) SetValue(FieldKind.Password, req.Password);
                 if (req.Username != null) SetValue(FieldKind.Username, req.Username);
                 Model.PreviewFill(Value(FieldKind.Password) ?? "");
@@ -87,10 +88,13 @@ public sealed class EditView : View
         }
         name.Text = e.Name;
         foreach (var h in e.Hosts) AddSite(h);
+        foreach (var f in e.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin && f.Value != null))
+            AddSite(f.Value!);
         if (siteBoxes.Count == 0 && kind == EntryKind.Login) AddSite("");
         for (var i = 0; i < e.Fields.Count; i++)
         {
             var f = e.Fields[i];
+            if (f.Kind == FieldKind.WebsiteOrigin) continue;
             var v = f.Secret ? await Model.Reveal(e, i) ?? "" : f.Value ?? "";
             AddRow(f.Kind, f.Label, v);
         }
@@ -265,7 +269,7 @@ public sealed class EditView : View
 
     void AddSite(string host)
     {
-        var t = Field(host, "example.com");
+        var t = Field(host, "example.com or https://example.com:8443");
         siteBoxes.Add(t);
         sites.Children.Add(Labelled("website", t));
     }
@@ -298,15 +302,27 @@ public sealed class EditView : View
     async void Save()
     {
         if (FinalName().Length == 0 || Model.Busy) return;
-        var hosts = new List<string>();
-        foreach (var h in siteBoxes.Select(b => Hosts.Normalise(b.Text)))
-            if (h.Length > 0 && !hosts.Contains(h)) hosts.Add(h);
-        var draft = new EntryDraft { Id = entry?.Id, Kind = kind, Name = FinalName(), Hosts = hosts };
+        var origins = new List<string>();
+        var draft = new EntryDraft { Id = entry?.Id, Kind = kind, Name = FinalName() };
+        foreach (var value in siteBoxes.Select(b => b.Text.Trim()).Where(s => s.Length > 0))
+        {
+            if (BrowserSite.FromWebsite(value) is not { } site)
+            {
+                Model.Flash("Enter a hostname or an HTTPS website with a valid port.");
+                return;
+            }
+            if (site.HasExplicitPort)
+            {
+                if (!origins.Contains(site.Origin)) origins.Add(site.Origin);
+            }
+            else if (!draft.Hosts.Contains(site.Host)) draft.Hosts.Add(site.Host);
+        }
         foreach (var r in rows)
         {
             var v = r.Value();
             if (v.Length > 0) draft.Fields.Add(new EntryDraft.Field(r.Kind, r.GetLabel(), v));
         }
+        foreach (var origin in origins) draft.Fields.Add(new EntryDraft.Field(FieldKind.WebsiteOrigin, null, origin));
         await Model.Save(draft);
     }
 }

@@ -14,7 +14,7 @@ public protocol BridgeDelegate: AnyObject {
     /// Toolbar dot and field dropdown: the logins for `host` (names and
     /// usernames only) and all identities (names only, no username). Answer
     /// none while locked.
-    func bridge(hasMatch host: String,
+    func bridge(hasMatch site: BrowserSite,
                 reply: @escaping (_ logins: [LoginSummary], _ identities: [LoginSummary], _ locked: Bool) -> Void)
     /// The field menu's "Generate a strong password": a new password from the
     /// app's generator settings (works while locked; nothing is saved).
@@ -145,17 +145,16 @@ public final class BridgeServer {
                 delegate.bridge(fill: req) { [weak conn] reply in conn?.send(reply.message(for: req)) }
             case "has_match":
                 let reqId = msg["req_id"] as? String ?? ""
-                let host = FillRequest.normalise(msg["host"] as? String ?? "")
-                guard let delegate, !host.isEmpty, host.count <= 253 else {
+                guard let delegate, let site = BrowserSite.fromMessage(msg, legacyHost: true) else {
                     conn.send(["v": 1, "type": "has_match", "req_id": reqId, "match": false, "locked": true,
                                "logins": [], "identities": []])
                     continue
                 }
-                delegate.bridge(hasMatch: host) { [weak conn] logins, identities, locked in
+                delegate.bridge(hasMatch: site) { [weak conn] logins, identities, locked in
                     let list = locked ? [] : Array(logins.prefix(20))
                     let ids = locked ? [] : identities.prefix(20).map { ["id": $0.id, "name": $0.name] }
                     conn?.send(["v": 1, "type": "has_match", "req_id": reqId, "match": !list.isEmpty,
-                                "locked": locked, "logins": list.map(\.message), "identities": ids])
+                                "locked": locked, "origin": site.origin, "logins": list.map(\.message), "identities": ids])
                 }
             case "generate":
                 let reqId = msg["req_id"] as? String ?? ""

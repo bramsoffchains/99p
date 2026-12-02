@@ -308,7 +308,7 @@ public sealed class AppModel
             Entries = list;
             // Identities fit any site, so an identity fill lists them all.
             FillMatches = Fill is { } request
-                ? (identity ? list : matches).Where(e => AllowsFill(e, request)).ToList() : new();
+                ? (identity || request.Site.HasExplicitPort ? list : matches).Where(e => AllowsFill(e, request)).ToList() : new();
             Capacity = cap;
             Icons = icons;
         }
@@ -382,7 +382,8 @@ public sealed class AppModel
                     reply(new FillReply.Identity(IdentityFields(draft.Fields.Select(f => (f.Kind, (string?)f.Value)))));
                     EndFill();
                 }
-                else if ((req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup) && draft.Kind == EntryKind.Login && draft.Hosts.Contains(req.Host))
+                else if ((req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup) && draft.Kind == EntryKind.Login &&
+                         req.Site.Matches(draft.Hosts, draft.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin).Select(f => f.Value)))
                 {
                     reply(new FillReply.Fill(Value(FieldKind.Username), Value(FieldKind.Password), null));
                     EndFill();
@@ -431,7 +432,8 @@ public sealed class AppModel
         FillMatches = new();
         // Picked in the field dropdown: fill that login (if it really is one
         // of this site's logins) or identity without the panel.
-        if (request.EntryId is { } id && request.Mode is FillRequest.Kind.Login or FillRequest.Kind.Identity && Screen == Screen.Unlocked)
+        if (request.EntryId is { } id && request.Mode is (FillRequest.Kind.Login or FillRequest.Kind.Identity)
+            && Screen == Screen.Unlocked)
         {
             _ = PickDirect(request, id);
             return;
@@ -447,7 +449,7 @@ public sealed class AppModel
 
     async Task PickDirect(FillRequest request, string id)
     {
-        var picks = request.Mode == FillRequest.Kind.Identity ? await Identities() : await MatchingLogins(request.Host);
+        var picks = request.Mode == FillRequest.Kind.Identity ? await Identities() : await MatchingLogins(request.Site);
         if (Fill?.ReqId != request.ReqId) return;
         if (picks.FirstOrDefault(e => e.Id == id) is { } e) CompleteFill(e);
         else
@@ -460,12 +462,16 @@ public sealed class AppModel
     }
 
     /// The logins for `host`, best match first (toolbar dot, field dropdown).
-    public async Task<List<EntryInfo>> MatchingLogins(string host)
+    public async Task<List<EntryInfo>> MatchingLogins(BrowserSite site)
     {
         if (Screen != Screen.Unlocked || session is not { } s) return new();
-        try { return (await vault.Run(() => s.Entries(host))).Where(e => e.Kind == EntryKind.Login && e.Hosts.Contains(host)).ToList(); }
+        try { return (await vault.Run(() => s.Entries(site.HasExplicitPort ? null : site.Host))).Where(e => MatchesLogin(e, site)).ToList(); }
         catch { return new(); }
     }
+
+    static bool MatchesLogin(EntryInfo entry, BrowserSite site) =>
+        entry.Kind == EntryKind.Login && site.Matches(entry.Hosts,
+            entry.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin).Select(f => f.Value).OfType<string>());
 
     public async Task<List<EntryInfo>> Identities()
     {
@@ -495,7 +501,7 @@ public sealed class AppModel
 
     static bool AllowsFill(EntryInfo entry, FillRequest request) =>
         request.Mode == FillRequest.Kind.Identity ? entry.Kind == EntryKind.Identity :
-        entry.Kind == EntryKind.Login && entry.Hosts.Contains(request.Host)
+        MatchesLogin(entry, request.Site)
             && (request.Mode != FillRequest.Kind.Totp || entry.HasTotp);
 
     /// Sends the chosen entry's credentials to the page and closes the panel.

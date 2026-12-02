@@ -169,7 +169,7 @@ public enum FieldKind {
         cardExpiry = 0x05, cardCVV = 0x06, cardHolder = 0x07, pin = 0x08, note = 0x09,
         customText = 0x10, customSecret = 0x11,
         firstName = 0x20, lastName = 0x21, email = 0x22, phone = 0x23, street = 0x24,
-        city = 0x25, postcode = 0x26, region = 0x27, country = 0x28
+        city = 0x25, postcode = 0x26, region = 0x27, country = 0x28, websiteOrigin = 0x29
 
     public static func name(_ k: Int) -> String {
         switch k {
@@ -191,6 +191,7 @@ public enum FieldKind {
         case postcode: return "Postcode"
         case region: return "State / region"
         case country: return "Country"
+        case websiteOrigin: return "Website"
         default: return "Field"
         }
     }

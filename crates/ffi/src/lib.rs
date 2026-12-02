@@ -378,7 +378,7 @@ fn is_secret(k: FieldKind) -> bool {
     use FieldKind::*;
     !matches!(
         k,
-        Username | CardHolder | CardExpiry | CustomText | FirstName | LastName | Email | Phone | Street | City | Postcode | Region | Country
+        Username | CardHolder | CardExpiry | CustomText | FirstName | LastName | Email | Phone | Street | City | Postcode | Region | Country | WebsiteOrigin
     )
 }
 

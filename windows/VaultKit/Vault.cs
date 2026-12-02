@@ -133,7 +133,7 @@ public static class FieldKind
     public const int Username = 0x01, Password = 0x02, Totp = 0x03, CardNumber = 0x04, CardExpiry = 0x05,
         CardCvv = 0x06, CardHolder = 0x07, Pin = 0x08, Note = 0x09, CustomText = 0x10, CustomSecret = 0x11,
         FirstName = 0x20, LastName = 0x21, Email = 0x22, Phone = 0x23, Street = 0x24, City = 0x25,
-        Postcode = 0x26, Region = 0x27, Country = 0x28;
+        Postcode = 0x26, Region = 0x27, Country = 0x28, WebsiteOrigin = 0x29;
 
     public static string Name(int k) => k switch
     {
@@ -155,6 +155,7 @@ public static class FieldKind
         Postcode => "Postcode",
         Region => "State / region",
         Country => "Country",
+        WebsiteOrigin => "Website",
         _ => "Field",
     };
 

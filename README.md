@@ -139,7 +139,10 @@ fine without it.
 That's it: the app connects Chrome to your vault by itself every time it
 starts, so there is nothing else to set up. Keep the app running, unlock it,
 and on a login page click the 99passwords icon in the field (or press
-Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill.
+Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill. Save an exact hostname
+for standard HTTPS. For a non-default port, save the full HTTPS origin,
+for example `https://example.com:8443`. Update every app that writes the vault
+before using custom-port Websites.
 
 More details: [`macos/README.md`](macos/README.md) and
 [`windows/README.md`](windows/README.md) for the apps and

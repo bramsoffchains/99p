@@ -13,8 +13,8 @@ final class FakeApp: BridgeDelegate {
     }
     func bridge(cancel reqId: String) { cancelled.append(reqId) }
     func bridgeGeneratePassword() -> String? { "Gen-from-app-1" }
-    func bridge(hasMatch host: String, reply: @escaping ([LoginSummary], [LoginSummary], Bool) -> Void) {
-        reply(host == "github.com" ? [LoginSummary(id: "7", name: "GitHub", username: "alice"),
+    func bridge(hasMatch site: BrowserSite, reply: @escaping ([LoginSummary], [LoginSummary], Bool) -> Void) {
+        reply(site.host == "github.com" ? [LoginSummary(id: "7", name: "GitHub", username: "alice"),
                                       LoginSummary(id: "9", name: "GitHub work", username: nil)] : [],
               [LoginSummary(id: "12", name: "Ada Lovelace", username: "ignored")], false)
     }
@@ -91,10 +91,24 @@ final class Client {
         picked["entry_id"] = "42; drop"
         XCTAssertNil(FillRequest(picked)?.entryId)
 
-        for origin in ["http://github.com", "https://github.com:8443", "https://github.com./", "https://github.com/login"] {
+        for origin in ["http://github.com", "https://github.com:443", "https://github.com:0",
+                       "https://github.com:65536", "https://github.com./", "https://github.com/login"] {
             var invalid = base; invalid["origin"] = origin
             XCTAssertNil(FillRequest(invalid))
         }
+        let origin = "https://github.com:8443"
+        var firstStep = base
+        firstStep["origin"] = origin
+        let originRequest = FillRequest(firstStep)
+        XCTAssertEqual(originRequest?.mode, .login)
+        XCTAssertEqual(originRequest?.site.matches(hosts: ["github.com"], origins: []), false)
+        XCTAssertEqual(originRequest?.site.matches(hosts: [], origins: ["https://github.com:8444"]), false)
+        XCTAssertEqual(originRequest?.site.matches(hosts: [], origins: [origin]), true)
+        XCTAssertEqual(r?.site.matches(hosts: [], origins: [origin]), false)
+        XCTAssertEqual(BrowserSite.fromWebsite(origin + "/login")?.website, origin)
+        XCTAssertNil(BrowserSite.fromWebsite("http://github.com:8443"))
+        firstStep["mode"] = "identity"
+        XCTAssertNil(FillRequest(firstStep))
         var spoof = base; spoof["host"] = "github.com.evil.net"
         XCTAssertNil(FillRequest(spoof))
         var idMode = base; idMode["mode"] = "identity"
