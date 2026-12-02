@@ -48,6 +48,7 @@ pub struct Capacity {
 struct Unlocked {
     vault: Vault,
     p: SecretBytes,
+    kdf_id: u8,
     salt: [u8; 16],
     uuid: [u8; 16],
     revision: u64,
@@ -268,6 +269,7 @@ fn write_card<D: SmartCard>(
         single_bank: single,
         uuid: u.uuid,
         revision,
+        kdf_id: u.kdf_id,
         salt: u.salt,
         card_pub: &card_pub,
         card_serial: serial,
@@ -342,10 +344,14 @@ impl<C: SmartCard> Session<C> {
 
     /// Creates a new vault on a fresh card (SPEC §8).
     pub fn provision(card: C, pass: &[u8], opts: &ProvisionOptions) -> Result<Self> {
+        Self::provision_with_kdf(card, pass, opts, crypto::KDF_CURRENT)
+    }
+
+    fn provision_with_kdf(card: C, pass: &[u8], opts: &ProvisionOptions, kdf_id: u8) -> Result<Self> {
         let mut s = Self::open(card)?;
         let now = (s.clock)();
         let salt = crypto::random_bytes()?;
-        let p = crypto::derive_passphrase_key(pass, &salt);
+        let p = crypto::derive_passphrase_key(kdf_id, pass, &salt)?;
         let kk = provision_card(
             &mut s.piv,
             s.serial,
@@ -368,6 +374,7 @@ impl<C: SmartCard> Session<C> {
         s.state = Some(Unlocked {
             vault,
             p,
+            kdf_id,
             salt,
             uuid: crypto::random_bytes()?,
             revision: 0,
@@ -397,6 +404,7 @@ impl<C: SmartCard> Session<C> {
                 vault: &u.vault,
                 uuid: u.uuid,
                 revision: u.revision,
+                kdf_id: u.kdf_id,
                 salt: u.salt,
                 p: u.p.as_slice(),
             },
@@ -466,11 +474,12 @@ impl<C: SmartCard> Session<C> {
         self.lock();
         self.piv.select()?;
         let l = store::load(&mut self.piv)?;
-        let p = crypto::derive_passphrase_key(pass, &l.header.salt);
+        let p = crypto::derive_passphrase_key(l.header.kdf_id, pass, &l.header.salt)?;
         let (vault, read_only) = decrypt_loaded(&mut self.piv, &l, p.as_slice())?;
         self.state = Some(Unlocked {
             vault,
             p,
+            kdf_id: l.header.kdf_id,
             salt: l.header.salt,
             uuid: l.header.uuid,
             revision: l.header.revision,
@@ -677,7 +686,7 @@ impl<C: SmartCard> Session<C> {
         if l.header.uuid != u.uuid {
             return Err(Error::Invalid("this YubiKey holds a different vault"));
         }
-        if l.header.salt != u.salt {
+        if l.header.salt != u.salt || l.header.kdf_id != u.kdf_id {
             return Err(Error::Invalid("the passphrase differs on this YubiKey"));
         }
         if u.read_only {
@@ -717,5 +726,47 @@ impl<C: SmartCard> Session<C> {
             k.last_synced_rev = rev;
         }
         Ok(rel)
+    }
+}
+
+#[cfg(all(test, feature = "mock"))]
+mod kdf_tests {
+    use super::*;
+    use crate::mock::MockYubiKey;
+    use crate::model::{EntryKind, Field, FieldKind};
+
+    #[test]
+    fn recovery_migrates_legacy_vault_to_new_kdf_and_passphrase() {
+        let old_pass = b"old synthetic passphrase";
+        let new_pass = b"new synthetic passphrase";
+        let opts = ProvisionOptions::default();
+        let mut legacy = Session::provision_with_kdf(
+            MockYubiKey::new(9010), old_pass, &opts, crypto::KDF_HKDF,
+        ).unwrap();
+        let mut item = Entry::new(EntryKind::Login, "Example").unwrap();
+        item.hosts.push("example.com".into());
+        item.fields.push(Field::new(FieldKind::Password, b"synthetic password"));
+        let id = legacy.upsert(item).unwrap();
+
+        let mut legacy = Session::open(legacy.into_card()).unwrap();
+        legacy.unlock(old_pass).unwrap();
+        let (file, key) = legacy.export_backup(true).unwrap();
+        assert_eq!(file[32], crypto::KDF_HKDF);
+        let key = zeroize::Zeroizing::new(key.unwrap());
+        let imported = crate::backup::open_with_recovery_key(&file, old_pass, &key).unwrap();
+
+        let mut fresh = Session::provision(MockYubiKey::new(9011), new_pass, &opts).unwrap();
+        fresh.import_merge(&imported).unwrap();
+        let (file, key) = fresh.export_backup(true).unwrap();
+        assert_eq!(file[32], crypto::KDF_ARGON2ID);
+        let key = zeroize::Zeroizing::new(key.unwrap());
+        let recovered = crate::backup::open_with_recovery_key(&file, new_pass, &key).unwrap();
+        assert_eq!(recovered.entries.len(), 1);
+        assert_eq!(recovered.entries[0].id, id);
+
+        let mut fresh = Session::open(fresh.into_card()).unwrap();
+        fresh.unlock(new_pass).unwrap();
+        assert_eq!(fresh.entry(id).unwrap().unwrap().hosts, ["example.com"]);
+        assert_eq!(fresh.vault().unwrap().known_keys[0].serial, 9011);
     }
 }
