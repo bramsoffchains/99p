@@ -13,6 +13,7 @@ var tests = new (string Name, Action Body)[]
 {
     ("vault over mock cards", VaultOverMocks),
     ("wrong passphrase and provisioning", WrongPinAndProvision),
+    ("password-protected Bitwarden import", BitwardenImport),
     ("generators", Generators),
     ("fill request parsing", FillRequestParsing),
     ("site names and favicons", SiteNamesAndFavicons),
@@ -129,6 +130,20 @@ static void Generators()
     var words = Vault.Passphrase(5);
     Assert(words.Split('-').Length == 5, "passphrase");
     Throws(P99Status.Invalid, () => Vault.Password(2, PasswordClass.Lower));
+}
+
+static void BitwardenImport()
+{
+    var s = Session.Open("mock:1");
+    try
+    {
+        s.Unlock("Tr0ub4dor & 3");
+        var data = File.ReadAllBytes(Path.Combine("crates", "core", "tests", "fixtures", "bitwarden-pbkdf2.json"));
+        var result = s.ImportBitwarden(data, "demo export cafe\u0301 ");
+        Assert(result.Imported == 1, "encrypted Bitwarden export imported");
+        Assert(s.Entries("example.com").Single().Username == "alice@example.com", "imported login");
+    }
+    finally { s.Close(); }
 }
 
 static JsonObject Obj(string json) => (JsonObject)JsonNode.Parse(json)!;

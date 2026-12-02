@@ -454,4 +454,18 @@ public sealed unsafe class Session
             return Vault.TakeJson<ImportResult>(b);
         }
     }
+
+    public ImportResult ImportBitwarden(byte[] data, string exportPassword)
+    {
+        var password = Encoding.UTF8.GetBytes(exportPassword);
+        try
+        {
+            fixed (byte* p = data, pass = password)
+            {
+                Vault.Check(Native.p99_import_bitwarden(ptr, p, (nuint)data.Length, pass, (nuint)password.Length, out var b));
+                return Vault.TakeJson<ImportResult>(b);
+            }
+        }
+        finally { Array.Clear(password); }
+    }
 }

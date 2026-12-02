@@ -592,16 +592,31 @@ final class AppModel: ObservableObject {
     }
 
     func importPlain(_ url: URL) async -> ImportResult? {
+        await importFile { s in
+            var data = try Data(contentsOf: url)
+            defer { data.resetBytes(in: 0..<data.count) }
+            return try s.importPlain(data)
+        }
+    }
+
+    func importBitwarden(_ url: URL, exportPassword: String) async -> ImportResult? {
+        await importFile { s in
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            var data = try file.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
+            defer { data.resetBytes(in: 0..<data.count) }
+            return try s.importBitwarden(data, exportPassword: exportPassword)
+        }
+    }
+
+    private func importFile(_ read: @escaping (Session) throws -> ImportResult) async -> ImportResult? {
         guard let s = session, !busy else { return nil }
         touch()
         busy = true
         error = nil
         defer { busy = false }
         do {
-            var data = try Data(contentsOf: url)
-            defer { data.resetBytes(in: 0..<data.count) }
-            let input = data
-            let r = try await vault.run { try s.importPlain(input) }
+            let r = try await vault.run { try read(s) }
             await reload()
             return r
         } catch {

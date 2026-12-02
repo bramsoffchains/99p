@@ -13,6 +13,7 @@
 
 pub mod backup;
 pub mod base32;
+pub mod bitwarden;
 pub mod card;
 pub mod codec;
 pub mod container;

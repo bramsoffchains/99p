@@ -346,7 +346,8 @@ public sealed class SettingsView : View
                 Action("Save a backup file", "An encrypted file only your YubiKeys and master password can open.", SaveBackup)),
             Group("Bring passwords in",
                 Action("Restore a backup file", "Merge a .99p backup into this vault.", RestoreBackup),
-                Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther)),
+                Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther),
+                Action("Import Bitwarden JSON", "Logins from a plain Bitwarden JSON export.", ImportBitwarden)),
             Group("Take passwords out",
                 Action("Export to another app", "An unencrypted CSV or JSON file, for moving to another password manager.", ExportOther)),
             Small($"99passwords {typeof(SettingsView).Assembly.GetName().Version?.ToString(3)} for Windows · MIT licence"));
@@ -473,13 +474,29 @@ public sealed class SettingsView : View
     async void ImportOther()
     {
         if (OpenPath("CSV or 99passwords JSON (*.csv;*.json)|*.csv;*.json") is not { } path) return;
-        if (await Model.ImportPlain(path) is { } r)
+        if (await Model.ImportFile(path) is { } r)
+            ShowImportResult(r, bitwarden: false);
+    }
+
+    async void ImportBitwarden()
+    {
+        if (Model.Busy || OpenPath("Bitwarden JSON (*.json)|*.json") is not { } path) return;
+        if (await Model.ImportFile(path, "") is { } r)
+            ShowImportResult(r, bitwarden: true);
+    }
+
+    static void ShowImportResult(ImportResult r, bool bitwarden)
+    {
+        var text = $"Imported {r.Imported} item{(r.Imported == 1 ? "" : "s")}.";
+        if (r.Skipped.Count > 0)
         {
-            var text = $"Imported {r.Imported} item{(r.Imported == 1 ? "" : "s")}.";
-            if (r.Skipped.Count > 0)
-                text += "\n\nSkipped:\n" + string.Join("\n", r.Skipped.Take(10).Select(s => $"line {s.Line}: {s.Reason}"));
-            PanelWindow.Modal(() => MessageBox.Show(PanelWindow.Current!, text + "\n\nDelete the file you imported from when you're done.", "Import"));
+            string label = bitwarden ? "Item" : "Line";
+            text += $"\n\nSkipped {r.Skipped.Count}\n"
+                + string.Join("\n", r.Skipped.Take(10).Select(s => $"{label} {s.Line}: {s.Reason}"));
         }
+        var cleanup = bitwarden ? "If you used a plaintext export, delete it when you're done."
+            : "Delete the file you imported from when you're done.";
+        PanelWindow.Modal(() => MessageBox.Show(PanelWindow.Current!, text + "\n\n" + cleanup, "Import"));
     }
 
     async void ExportOther()

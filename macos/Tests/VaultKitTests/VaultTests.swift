@@ -96,4 +96,17 @@ import Testing
         XCTAssertEqual(r.imported, 1)
         try s.delete(id)
     }
+
+    @Test func testBitwardenImportPreservesExportPasswordBytes() throws {
+        let s = try unlocked()
+        defer { s.close() }
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: source.appendingPathComponent("crates/core/tests/fixtures/bitwarden-pbkdf2.json"))
+        let result = try s.importBitwarden(data, exportPassword: "demo export cafe\u{301} ")
+        XCTAssertEqual(result.imported, 1)
+        let entries = try s.entries(host: "example.com")
+        XCTAssertTrue(entries.contains { $0.username == "alice@example.com" })
+    }
 }

@@ -651,7 +651,7 @@ public sealed class AppModel
         finally { Busy = false; Notify(); }
     }
 
-    public async Task<ImportResult?> ImportPlain(string path)
+    public async Task<ImportResult?> ImportFile(string path, string? bitwardenPassword = null)
     {
         if (session is not { } s || Busy) return null;
         Touch();
@@ -660,10 +660,14 @@ public sealed class AppModel
         Notify();
         try
         {
-            var data = await File.ReadAllBytesAsync(path);
+            var data = bitwardenPassword == null
+                ? await File.ReadAllBytesAsync(path)
+                : await ReadBitwardenExport(path);
             try
             {
-                var r = await vault.Run(() => s.ImportPlain(data));
+                var r = await vault.Run(() => bitwardenPassword == null
+                    ? s.ImportPlain(data)
+                    : s.ImportBitwarden(data, bitwardenPassword));
                 await Reload();
                 return r;
             }
@@ -671,6 +675,24 @@ public sealed class AppModel
         }
         catch (Exception e) { Show(e); return null; }
         finally { Busy = false; Notify(); }
+    }
+
+    static async Task<byte[]> ReadBitwardenExport(string path)
+    {
+        await using var file = File.OpenRead(path);
+        long size = file.Length;
+        if (size > 16 * 1024 * 1024) throw new InvalidDataException("Bitwarden JSON files must be at most 16 MiB.");
+        var data = new byte[(int)size];
+        try
+        {
+            await file.ReadExactlyAsync(data);
+            return data;
+        }
+        catch
+        {
+            Array.Clear(data);
+            throw;
+        }
     }
 
     /// The short confirmation at the bottom of the panel.

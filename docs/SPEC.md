@@ -753,6 +753,26 @@ rewrite a live card's PIN during the migration.
 - Written by a small encoder in the core (no serde). Files are created 0600,
   and the UI recommends deleting them afterwards.
 
+### 13.3 Bitwarden login JSON (import only)
+
+- The apps import plain Bitwarden JSON locally. Choose **Import from another
+  app → Bitwarden JSON** on macOS or **Import Bitwarden JSON** on Windows.
+- Limit files to 16 MiB. The C ABI `p99_import_bitwarden` takes bytes and returns
+  the existing import report. Pass an empty password buffer for plain JSON.
+- Import login names, usernames, passwords, notes, supported TOTP codes and
+  text, hidden and boolean fields. Default, base-domain and host rules can
+  become saved hostnames. Exact, prefix, regex, never and unrepresentable
+  URIs stay protected informational fields.
+- Skip non-login, trashed, malformed, duplicate-ID and passkey-only items.
+  Passkeys, attachments, password history and folder and organisation metadata
+  are omitted. Match Bitwarden UUIDs using the first eight SHA-256 bytes in
+  little-endian order of the domain `99p/v1/bitwarden/item-id` followed by the
+  lowercased UUID. Re-import replaces the corresponding entry. Missing IDs
+  receive random IDs.
+- Apply accepted entries in one regular save using the usual capacity and
+  stale-write safeguards. The report lists total counts and the UI shows
+  up to ten skipped positions and reasons.
+
 ## 14. Threat model (summary)
 
 | Attacker | Gets | Does not get |

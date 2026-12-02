@@ -128,7 +128,7 @@ fn column(header: &str) -> Col {
 }
 
 /// A TOTP value from an `otpauth://` URI or a bare base32 secret.
-fn parse_totp(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn parse_totp(s: &str) -> Result<Vec<u8>> {
     if s.trim_start()
         .to_ascii_lowercase()
         .starts_with("otpauth://")

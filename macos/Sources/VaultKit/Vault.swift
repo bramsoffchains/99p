@@ -410,4 +410,13 @@ public final class Session {
         }
         return try JSONDecoder().decode(ImportResult.self, from: json)
     }
+
+    public func importBitwarden(_ data: Data, exportPassword: String) throws -> ImportResult {
+        let result = try withBytes(exportPassword) { pass, length in
+            try data.withUnsafeBytes { b in
+                try take { p99_import_bitwarden(ptr, b.bindMemory(to: UInt8.self).baseAddress, b.count, pass, length, $0) }
+            }
+        }
+        return try JSONDecoder().decode(ImportResult.self, from: result)
+    }
 }

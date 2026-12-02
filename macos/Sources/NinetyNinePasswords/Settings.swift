@@ -56,12 +56,12 @@ struct SettingsView: View {
     // Plaintext
     @Local private var format: PlainFormat = .csv
     @Local private var confirmExport = false
-    @Local private var plainResult: ImportResult?
+    @Local private var importResult: (result: ImportResult, bitwarden: Bool)?
 
     var body: some View {
         VStack(spacing: 0) {
             if let i = intent {
-                ScreenHeader(title: i.title, back: nil) { intent = nil; resetImport(); plainResult = nil }
+                ScreenHeader(title: i.title, back: nil) { intent = nil; resetImport(); importResult = nil }
             } else {
                 ScreenHeader(title: "Settings")
             }
@@ -133,7 +133,7 @@ struct SettingsView: View {
                       detail: "Merge a .99p backup into this vault.") { intent = .restoreFile }
             Divider()
             IntentRow(icon: "square.and.arrow.down", title: "Import from another app",
-                      detail: "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.") { intent = .importOther }
+                      detail: "Choose CSV, Bitwarden JSON or 99passwords JSON.") { intent = .importOther }
         }
         group("Take passwords out") {
             IntentRow(icon: "square.and.arrow.up", title: "Export to another app",
@@ -244,19 +244,34 @@ struct SettingsView: View {
     }
 
     @ViewBuilder var importOther: some View {
-        Text("Export a CSV from 1Password, Bitwarden or Chrome (or a JSON file from 99passwords), then choose it here.")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        Button {
-            Task {
-                plainResult = nil
-                if let u = await Files.open(types: [.commaSeparatedText, .json, .plainText]) {
-                    plainResult = await model.importPlain(u)
-                }
+        VStack(spacing: 0) {
+            IntentRow(icon: "doc.text", title: "CSV", detail: "Exports from 1Password, Bitwarden or Chrome.") {
+                Task { await chooseImportFile(types: [.commaSeparatedText, .plainText]) }
             }
-        } label: { Label("Choose file…", systemImage: "doc") }
-            .buttonStyle(PillButtonStyle(fullWidth: true))
-            .disabled(model.busy)
-        if let r = plainResult { importSummary(r) }
+            Divider()
+            IntentRow(icon: "doc.badge.plus", title: "Bitwarden JSON",
+                      detail: "Logins from a plain Bitwarden JSON export.") {
+                Task { await chooseImportFile(types: [.json], bitwarden: true) }
+            }
+            Divider()
+            IntentRow(icon: "doc", title: "99passwords JSON", detail: "An unencrypted 99passwords export.") {
+                Task { await chooseImportFile(types: [.json]) }
+            }
+        }
+        .card()
+        .disabled(model.busy)
+        if let report = importResult { importSummary(report.result, bitwarden: report.bitwarden) }
+    }
+
+    func chooseImportFile(types: [UTType], bitwarden: Bool = false) async {
+        guard let url = await Files.open(types: types), intent == .importOther else { return }
+        importResult = nil
+        let result = if bitwarden {
+            await model.importBitwarden(url, exportPassword: "")
+        } else {
+            await model.importPlain(url)
+        }
+        if intent == .importOther, let result { importResult = (result, bitwarden) }
     }
 
     @ViewBuilder var exportOther: some View {
@@ -367,14 +382,22 @@ struct SettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.red.opacity(0.3), lineWidth: 0.5))
     }
 
-    func importSummary(_ r: ImportResult) -> some View {
+    func importSummary(_ r: ImportResult, bitwarden: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Label(summary(r), systemImage: "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .medium)).foregroundStyle(.green)
-            if let first = r.skipped.first {
+            if bitwarden {
+                ForEach(r.skipped.prefix(10), id: \.line) { item in
+                    Text("Item \(item.line): \(item.reason)").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text("If you used a plaintext export, delete it when you’re done.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            } else if let first = r.skipped.first {
                 Text("Line \(first.line): \(first.reason)").font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            Text("Now delete the plaintext file you imported.").font(.system(size: 11)).foregroundStyle(.secondary)
+            if !bitwarden {
+                Text("Now delete the plaintext file you imported.").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
         }
     }
 

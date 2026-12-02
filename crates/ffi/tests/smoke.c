@@ -73,7 +73,11 @@ int main(void) {
   CHECK(p99_capacity(s, &b) == P99_OK);
   CHECK(strstr((char *)b.ptr, "\"mode\":\"ab\"") != NULL);
   p99_buf_free(b);
-  p99_close(s);
-  puts("ffi smoke ok");
-  return 0;
-}
+
+  const char *bitwarden = "{\"encrypted\":false,\"items\":["
+    "{\"type\":1,\"name\":\"Example\",\"login\":{\"password\":\"synthetic\","
+    "\"uris\":[{\"uri\":\"https://example.com/\"}]}},{\"type\":2}]}";
+  CHECK(p99_import_bitwarden(s, (const uint8_t *)bitwarden, strlen(bitwarden), NULL, 0, &b) == P99_OK);
+  CHECK(strstr((char *)b.ptr, "\"imported\":1") != NULL);
+  CHECK(strstr((char *)b.ptr, "\"line\":2") != NULL);
+  p99_buf_free(b);

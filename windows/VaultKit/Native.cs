@@ -75,6 +75,8 @@ internal static unsafe class Native
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? recoveryKey, out uint count);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_export_plain(IntPtr s, uint format, out P99Buf data);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_import_plain(IntPtr s, byte* data, nuint len, out P99Buf json);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_import_bitwarden(IntPtr s, byte* data, nuint len, byte* password, nuint passwordLen, out P99Buf json);
 
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_gen_password(uint length, uint classFlags, out P99Buf pw);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_gen_passphrase(uint words, byte separator, out P99Buf pw);
