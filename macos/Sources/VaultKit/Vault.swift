@@ -25,7 +25,7 @@ public struct VaultError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch P99Status(rawValue: code) {
         case P99_ERR_CARD_REMOVED: return "The YubiKey was removed."
-        case P99_ERR_CAPACITY: return "The vault is full: this would not fit on the YubiKey."
+        case P99_ERR_CAPACITY: return detail.isEmpty ? "This save exceeds the vault’s storage limit." : detail
         case P99_ERR_MGMT_KEY: return "This YubiKey has a custom PIV management key."
         case P99_ERR_DECRYPT: return "Wrong master password, or a different YubiKey."
         case P99_ERR_NO_VAULT: return "No vault on this YubiKey."

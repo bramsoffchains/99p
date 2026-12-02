@@ -238,7 +238,7 @@ struct FooterView: View {
             // No shortcut hints: ⌃C, ⌃⇧C and → still work in the list.
             if let c = model.capacity {
                 let updated = Date(timeIntervalSince1970: TimeInterval(c.updated_at))
-                Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened)) · \(max(1, c.used / 1024)) of \(c.capacity / 1024) KB")
+                Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened)) · \(max(1, c.used / 1024)) KB of \(c.capacity / 1024) KB")
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                     .help("Last change to the vault · revision \(c.revision) · \(c.used) of \(c.capacity) bytes used on the YubiKey")
             }

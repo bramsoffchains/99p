@@ -88,6 +88,10 @@ user already has.
   `Error::Capacity`; a `6A84` from the card (NVM full because of other
   certificates) is reported the same way.
 
+Capacity errors distinguish the bank-image size cap, the 1 MiB uncompressed
+body limit and physical PIV storage exhaustion. The desktop apps report the
+required and available size when the error includes those values.
+
 ## 3. Manifest (`0x5FC200`, 88 bytes)
 
 The manifest is a **hint**, not a single point of failure. Each bank is
