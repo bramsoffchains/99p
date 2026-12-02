@@ -52,8 +52,13 @@ async function main() {
 
   let locked = false;
   let cancelSignup = false; // the user regenerates in Create Login, then closes it without saving
+  let onOpen;
   const app = await startFakeApp(sock, m => {
     if (m.type === "hello") return { v: 1, type: "hello", app_version: "test", locked: false };
+    if (m.type === "open") {
+      onOpen?.(m);
+      return { v: 1, type: "opened", req_id: m.req_id };
+    }
     if (m.type === "has_match" && locked) return { v: 1, type: "has_match", req_id: m.req_id, match: false, locked: true, logins: [] };
     if (m.type === "has_match") {
       return { v: 1, type: "has_match", req_id: m.req_id, match: true, locked: false,
@@ -89,7 +94,7 @@ async function main() {
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
   });
   try {
-    await ctx.route("https://example.com/**", async route => {
+    await ctx.route(/^https:\/\/example\.com(?::5001)?\//, async route => {
       const url = new URL(route.request().url());
       await route.fulfill({ response: await ctx.request.get(local + url.pathname) });
     });
@@ -126,8 +131,8 @@ async function main() {
 
     // Inline: focusing a field shows the icon at its right edge; clicking it
     // opens the menu (logins, Generate, Save new login, Open 99passwords).
-    const clickIcon = async (url, sel, keys, before) => {
-      await page.goto(base + url);
+    const clickIcon = async (url, sel, keys, before, origin = base) => {
+      await page.goto(origin + url);
       await page.waitForTimeout(300); // content script at document_idle
       if (before) await before();
       await page.focus(sel);
@@ -214,6 +219,14 @@ async function main() {
     await page.mouse.click(lb.r - 15, lb.y);
     await page.waitForFunction(() => document.querySelector("input[name=pw]").value === "hunter2");
     locked = false;
+
+    // Open still works on an HTTPS port where autofill is ineligible.
+    const opened = new Promise(resolve => { onOpen = resolve; });
+    await clickIcon("/login", "input[name=login]", ["ArrowUp", "Enter"], undefined, base + ":5001");
+    const open = await Promise.race([opened, new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("The Open action did not reach the app")), 8000).unref())]);
+    assert.deepStrictEqual(Object.keys(open).sort(), ["req_id", "type", "v"]);
+    assert.strictEqual(await page.inputValue("input[name=pw]"), "");
 
     // The toolbar dot asks only "is there a login for this host?".
     const matches = app.seen.filter(m => m.type === "has_match");

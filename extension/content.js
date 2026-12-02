@@ -22,6 +22,21 @@
     send(msg);
   };
 
+  async function openApp() {
+    const el = field;
+    const result = await send({ type: "p99_open" });
+    if (field !== el) return;
+    if (result?.ok) return hide();
+    const status = document.createElement("div");
+    status.className = "status";
+    status.setAttribute("role", "status");
+    status.textContent = result?.update
+      ? "Update the 99passwords desktop app and try again."
+      : "Couldn’t open 99passwords. Open the desktop app and try again.";
+    menu.replaceChildren(status);
+    highlight(-1);
+  }
+
   document.addEventListener("keydown", e => {
     if (!e.isTrusted) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "\\") { e.preventDefault(); ask(); }
@@ -78,6 +93,7 @@
     .row span { color: #5a6480; font-size: 12px; }
     .row.action { padding: 6px 10px; }
     .row.action b { font-weight: 500; }
+    .status { padding: 6px 10px; cursor: default; }
     .sep { height: 1px; background: #e3e6ee; margin: 4px 6px; }`;
   const btn = document.createElement("div");
   btn.className = "btn";
@@ -166,7 +182,7 @@
         row.className = "row action";
       }
       row.append(text);
-      row.p99Select = () => ask(r.entryId, r.mode);
+      row.p99Select = r === OPEN ? openApp : () => ask(r.entryId, r.mode);
       row.addEventListener("click", e => { if (e.isTrusted) row.p99Select(); });
       return row;
     };

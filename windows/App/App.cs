@@ -118,6 +118,13 @@ sealed class BridgeHandler : IBridgeDelegate
         }
     }
 
+    public void OpenPanel(Action<bool> reply) => Main.BeginInvoke(() =>
+    {
+        if (Model is not { } m) { reply(false); return; }
+        m.ShowPanel();
+        reply(true);
+    });
+
     public void Fill(FillRequest request, Action<FillReply> reply) => Main.BeginInvoke(() =>
     {
         if (Model == null) reply(new FillReply.Error("unavailable"));

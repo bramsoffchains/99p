@@ -613,6 +613,11 @@ Bridge to app, first message on every connection:
 Extension to app:
 - `{"type":"cancel","req_id":"r1"}` when the extension gives up (3 min timeout).
 - `{"type":"hello","ext_version":"1.0.0"}` → `{"type":"hello","app_version":"…","locked":true}`
+- `{"type":"open","req_id":"o1"}` opens the desktop panel and replies
+  `{"type":"opened","req_id":"o1"}` once it is shown. The extension sends
+  this from the explicit **Open 99passwords** menu action in a top-frame
+  HTTPS document. It carries no site or credential data. The default-port,
+  saved-host and form checks still apply to autofill.
 - `{"type":"fill_request","req_id":"r1","mode":"login"|"signup"|"totp"|"identity","host":"github.com","origin":"https://github.com","username":"optional","favicon_png":"base64, optional"}`
   - The service worker derives the destination from Chrome's content-script
     sender URL and document ID, or the tab URL for toolbar and shortcut

@@ -206,6 +206,11 @@ static void BridgeEndToEnd()
         var hello = conn.Receive()!;
         Assert(hello["type"]!.GetValue<string>() == "hello" && hello["locked"]!.GetValue<bool>() == false, "hello");
 
+        conn.Send(Obj("""{"v":1,"type":"open","req_id":"o1"}"""));
+        var opened = conn.Receive()!;
+        Assert(opened["type"]!.GetValue<string>() == "opened" && opened["req_id"]!.GetValue<string>() == "o1"
+            && opened.Count == 3, "open acknowledges without credentials");
+
         conn.Send(Obj("""{"v":1,"type":"has_match","req_id":"m1","host":"GitHub.com"}"""));
         var m = conn.Receive()!;
         Assert(m["match"]!.GetValue<bool>() && m["logins"]!.AsArray().Count == 1 && app.LastHost == "github.com", "has_match");
@@ -320,6 +325,7 @@ sealed class FakeApp : IBridgeDelegate
     public string? Cancelled;
     public string AppVersion => "test";
     public bool IsLocked => false;
+    public void OpenPanel(Action<bool> reply) => reply(true);
 
     public void Fill(FillRequest request, Action<FillReply> reply)
     {

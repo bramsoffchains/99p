@@ -43,6 +43,14 @@ final class BridgeHandler: BridgeDelegate {
         }
     }
 
+    func bridgeOpenPanel(reply: @escaping (Bool) -> Void) {
+        Task { @MainActor [weak self] in
+            guard let model = self?.model else { return reply(false) }
+            model.showPanel()
+            reply(true)
+        }
+    }
+
     func bridge(fill request: FillRequest, reply: @escaping (FillReply) -> Void) {
         Task { @MainActor [weak self] in
             guard let model = self?.model else { return reply(.error(code: "unavailable")) }

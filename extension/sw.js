@@ -8,7 +8,7 @@ const TIMEOUT_MS = 3 * 60 * 1000; // the user may need to unlock and touch the k
 const MATCH_TIMEOUT_MS = 8000; // the bridge may launch the app first
 
 let port = null;
-const pending = new Map(); // req_id -> { resolve, timer }
+const pending = new Map(); // req_id -> { resolve, timer, type }
 const previews = new Map(); // req_id -> fn(msg): fill_preview for a pending signup
 
 function settle(reqId, reply) {
@@ -25,7 +25,11 @@ function getPort() {
   port.onMessage.addListener(msg => {
     if (msg && msg.type === "fill_preview") { const f = previews.get(msg.req_id); if (f) f(msg); }
     else if (msg && typeof msg.req_id === "string") settle(msg.req_id, msg);
-    else if (msg && msg.type === "error") for (const id of [...pending.keys()]) settle(id, msg);
+    else if (msg && msg.type === "error") {
+      for (const [id, p] of pending) {
+        if (msg.code !== "unknown_type" || p.type === "open") settle(id, msg);
+      }
+    }
   });
   port.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError;
@@ -44,9 +48,16 @@ function request(msg, timeoutMs = TIMEOUT_MS) {
       settle(msg.req_id, { v: 1, type: "error", req_id: msg.req_id, code: "timeout" });
       if (port && msg.type === "fill_request") port.postMessage({ v: 1, type: "cancel", req_id: msg.req_id });
     }, timeoutMs);
-    pending.set(msg.req_id, { resolve, timer });
+    pending.set(msg.req_id, { resolve, timer, type: msg.type });
     try { getPort().postMessage(msg); } catch (e) { settle(msg.req_id, { v: 1, type: "error", code: "disconnected" }); }
   });
+}
+
+async function openApp() {
+  const reqId = crypto.randomUUID();
+  const reply = await request({ v: 1, type: "open", req_id: reqId }, MATCH_TIMEOUT_MS);
+  if (reply?.v === 1 && reply.type === "opened" && reply.req_id === reqId) return { ok: true };
+  return { ok: false, update: reply?.code === "unknown_type" };
 }
 
 async function favicon(pageUrl) {
@@ -222,6 +233,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const selection = typeof msg.selection === "string" && /^[0-9a-f-]{36}$/.test(msg.selection) ? msg.selection : undefined;
     startFill(sender.tab, P99.isEntryId(msg.entry_id) ? msg.entry_id : undefined,
       ["signup", "save", "identity"].includes(msg.mode) ? msg.mode : undefined, sender.documentId, sender.url, selection);
+  }
+  if (msg.type === "p99_open" && sender.documentId && sender.url?.startsWith("https://")) {
+    openApp().then(sendResponse);
+    return true;
   }
   if (msg.type === "p99_has_match") {
     checkTab(sender.tab.id).then(r => sendResponse({ match: r.match, locked: r.locked, logins: r.logins || [], identities: r.identities || [] }));

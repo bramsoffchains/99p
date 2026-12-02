@@ -7,6 +7,7 @@ final class FakeApp: BridgeDelegate {
     let appVersion = "test"
     let isLocked = false
     var cancelled: [String] = []
+    func bridgeOpenPanel(reply: @escaping (Bool) -> Void) { reply(true) }
     func bridge(fill request: FillRequest, reply: @escaping (FillReply) -> Void) {
         reply(.fill(username: "alice", password: "hunter2", totp: nil))
     }
@@ -156,6 +157,12 @@ final class Client {
         let hello = try c.receive()
         XCTAssertEqual(hello["type"] as? String, "hello")
         XCTAssertEqual(hello["locked"] as? Bool, false)
+
+        try c.send(["v": 1, "type": "open", "req_id": "o1"])
+        let opened = try c.receive()
+        XCTAssertEqual(opened["type"] as? String, "opened")
+        XCTAssertEqual(opened["req_id"] as? String, "o1")
+        XCTAssertEqual(Set(opened.keys), Set(["v", "type", "req_id"]))
 
         try c.send(["v": 1, "type": "fill_request", "req_id": "r1", "mode": "login",
                     "host": "github.com", "origin": "https://github.com"])

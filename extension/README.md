@@ -21,7 +21,8 @@ Field detection is Proton Pass's engine, vendored as one file in
   or arrow keys and Enter to fill it), "Generate a strong password" (fills it at once, then opens Create Login to save it) on
   signup forms, or your identities by full name on name, email, phone and address fields. Clicking the field icon
   opens the full menu: logins, Generate, Save new login (sends what you typed
-  to the app's Create Login) and Open 99passwords.
+  to the app's Create Login) and Open 99passwords. Open shows the desktop
+  panel on HTTPS pages, including pages on a non-default HTTPS port.
 - `icons/`: the app logo (cropped from `macos/AppIcon.icns`).
 
 Trigger: field icon, toolbar icon or Cmd+Shift+L (change it at `chrome://extensions/shortcuts`).

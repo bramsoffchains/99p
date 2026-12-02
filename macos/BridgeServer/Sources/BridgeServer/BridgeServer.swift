@@ -5,6 +5,7 @@ import Foundation
 public protocol BridgeDelegate: AnyObject {
     var appVersion: String { get }
     var isLocked: Bool { get }
+    func bridgeOpenPanel(reply: @escaping (Bool) -> Void)
     /// Show the panel for `request` and call `reply` exactly once. For signup,
     /// save to the card before replying with `.fill`.
     func bridge(fill request: FillRequest, reply: @escaping (FillReply) -> Void)
@@ -117,6 +118,20 @@ public final class BridgeServer {
                 conn.send(["v": 1, "type": "hello",
                            "app_version": delegate?.appVersion ?? "0",
                            "locked": delegate?.isLocked ?? true])
+            case "open":
+                let reqId = msg["req_id"] as? String ?? ""
+                guard !reqId.isEmpty, reqId.count <= 64 else {
+                    conn.send(["v": 1, "type": "error", "code": "bad_request", "req_id": reqId])
+                    continue
+                }
+                guard let delegate else {
+                    conn.send(["v": 1, "type": "error", "code": "unavailable", "req_id": reqId])
+                    continue
+                }
+                delegate.bridgeOpenPanel { [weak conn] shown in
+                    conn?.send(shown ? ["v": 1, "type": "opened", "req_id": reqId]
+                                     : ["v": 1, "type": "error", "code": "unavailable", "req_id": reqId])
+                }
             case "fill_request":
                 guard let req = FillRequest(msg) else {
                     conn.send(["v": 1, "type": "error", "code": "bad_request",
