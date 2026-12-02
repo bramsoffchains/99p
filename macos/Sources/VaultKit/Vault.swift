@@ -292,6 +292,7 @@ public final class Session {
     }
 
     public func lock() { p99_lock(ptr) }
+    public func resetPiv(expectedSerial: UInt32) throws { try check(p99_reset_piv(ptr, expectedSerial)) }
     public func close() { p99_close(ptr) }
     public var isUnlocked: Bool { p99_is_unlocked(ptr) }
 

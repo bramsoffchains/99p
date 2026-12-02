@@ -91,6 +91,20 @@ int main(void) {
   CHECK(strstr((char *)b.ptr, "\"imported\":1") != NULL);
   CHECK(strstr((char *)b.ptr, "\"line\":2") != NULL);
   p99_buf_free(b);
+
+  CHECK(p99_list_cards(&b) == P99_OK);
+  const char *target = strstr((char *)b.ptr, "\"id\":\"mock:2\",\"serial\":");
+  unsigned serial = 0;
+  CHECK(target && sscanf(target, "\"id\":\"mock:2\",\"serial\":%u", &serial) == 1 && serial != 0);
+  p99_buf_free(b);
+  p99_lock(s);
+  CHECK(p99_reset_piv(s, serial + 1) == P99_ERR_INVALID);
+  CHECK(p99_pin_attempts(s, &left, &limit) == P99_OK && left == 5);
+  CHECK(p99_reset_piv(s, serial) == P99_OK);
+  CHECK(!p99_is_unlocked(s));
+  CHECK(p99_unlock(s, (const uint8_t *)pass, strlen(pass)) == P99_ERR_NO_VAULT);
+  p99_close(s);
+  CHECK(p99_provision("mock:2", (const uint8_t *)pass, strlen(pass), NULL, &s) == P99_OK);
   p99_close(s);
   puts("ffi smoke ok");
   return 0;

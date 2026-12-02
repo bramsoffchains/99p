@@ -63,6 +63,9 @@ everything else it already does for you. So 99passwords puts the vault there.
   the key. Someone with only one of them gets nothing.
 - The YubiKey enforces the failed password limit. Choose 1–255 attempts
   during setup or when cloning to a fresh key. Setup defaults to 255.
+- **Reset YubiKey PIV** erases the selected key's vault and other user PIV
+  data. Verify any backups you need and type the key's serial as shown
+  before erasing it. Setup can then start afresh.
 - The vault is encrypted with ChaCha20-Poly1305, a widely used standard
   (RFC 8439) that also protects TLS 1.3 and WireGuard. It is fast and safe
   on any CPU.

@@ -152,6 +152,15 @@ struct SettingsView: View {
             IntentRow(icon: "square.and.arrow.up", title: "Export to another app",
                       detail: "An unencrypted CSV or JSON file, for moving to another password manager.") { intent = .exportOther }
         }
+        if let card = model.currentCard {
+            group("YubiKey") {
+                IntentRow(icon: "trash", title: "Reset YubiKey PIV…",
+                          detail: "Erase this key’s vault and other PIV data so you can set it up again.") {
+                    model.resetTarget = card
+                }
+                .disabled(model.busy)
+            }
+        }
         about
     }
 

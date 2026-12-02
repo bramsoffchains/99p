@@ -9,7 +9,7 @@ using NinetyNine.VaultKit.Bridge;
 
 namespace NinetyNine.App;
 
-public enum Screen { NoCard, Setup, Locked, Unlocked }
+public enum Screen { NoCard, Setup, Locked, Unlocked, ResettingPiv }
 
 public abstract record Route
 {
@@ -100,7 +100,9 @@ public sealed class AppModel
 
     bool refreshing;
 
-    public async Task RefreshCards()
+    public CardInfo? CurrentCard => Screen == Screen.Setup ? SetupCard : Cards.FirstOrDefault(c => c.Id == session?.Reader);
+
+    public async Task RefreshCards(CardInfo? preferred = null)
     {
         if (refreshing) return;
         refreshing = true;
@@ -109,7 +111,8 @@ public sealed class AppModel
             Cards = await vault.Run(() => { try { return Vault.ListCards(); } catch { return new List<CardInfo>(); } });
             if (session is { } s && Cards.Any(c => c.Id == s.Reader)) return;
             CloseSession();
-            if (Cards.FirstOrDefault(c => c.HasVault) is { } card) Open(card);
+            if (preferred != null && Cards.FirstOrDefault(c => c.Serial == preferred.Serial) is { } resetCard) Open(resetCard);
+            else if (Cards.FirstOrDefault(c => c.HasVault) is { } card) Open(card);
             else if (Cards.FirstOrDefault() is { } empty)
             {
                 SetupCard = empty;
@@ -158,6 +161,7 @@ public sealed class AppModel
 
     public void CardRemoved()
     {
+        if (Screen == Screen.ResettingPiv) return;
         // The FFI already locked and wiped the session.
         CancelFill(null, notify: true);
         Icons = new();
@@ -170,6 +174,42 @@ public sealed class AppModel
         CloseSession();
         if (Screen == Screen.Unlocked) SetScreen(Screen.Locked);
         _ = RefreshCards();
+        Notify(true);
+    }
+
+    public async void ResetPiv(CardInfo card)
+    {
+        if (Busy || CurrentCard != card)
+        {
+            Error = "The selected YubiKey changed. Check the connected key and try again.";
+            Notify();
+            return;
+        }
+        var active = session;
+        Busy = true;
+        Lock();
+        Error = null;
+        SetScreen(Screen.ResettingPiv);
+        Exception? failure = null;
+        try
+        {
+            await vault.Run(() =>
+            {
+                if (active != null) active.ResetPiv(card.Serial);
+                else
+                {
+                    var temporary = Session.Open(card.Id);
+                    try { temporary.ResetPiv(card.Serial); }
+                    finally { temporary.Close(); }
+                }
+            });
+        }
+        catch (Exception e) { failure = e; }
+        CloseSession();
+        await RefreshCards(card);
+        Busy = false;
+        if (failure != null) Show(failure);
+        else Flash("YubiKey PIV reset complete");
         Notify(true);
     }
 

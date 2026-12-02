@@ -124,6 +124,71 @@ fn older_cards_report_remaining_attempts_without_a_limit() {
 }
 
 #[test]
+fn piv_reset_erases_vault_and_other_piv_objects_and_allows_new_setup() {
+    const SERIAL: u32 = 1026;
+    const OBJECT: u32 = 0x5fff55;
+    let options = ProvisionOptions { pin_attempts: 6, ..opts() };
+    for firmware in [[5, 2, 7], [5, 7, 2]] {
+        let mut s = Session::provision(MockYubiKey::with_firmware(SERIAL, firmware), PASS, &options).unwrap();
+        s.upsert(login("Example", "example.com", "alice")).unwrap();
+        let mut card = s.into_card();
+        let (alg, management_key) = card.mgmt_key();
+        let management_key = management_key.to_vec();
+        let mut piv = piv::Piv::new(&mut card);
+        piv.select().unwrap();
+        piv.authenticate(alg, &management_key).unwrap();
+        piv.put_data(OBJECT, b"other PIV data").unwrap();
+        piv.generate_p256(0x83).unwrap();
+        assert!(matches!(piv.reset_application(SERIAL + 1), Err(Error::Invalid(_))));
+        assert_eq!(piv.pin_tries_left(), Ok(6));
+        assert_eq!(piv.get_data(OBJECT).unwrap().as_deref(), Some(b"other PIV data".as_slice()));
+
+        let mut s = unlock(card);
+        if firmware >= [5, 3, 0] {
+            let mut piv = piv::Piv::new(s.card_mut());
+            for _ in 0..6 { assert!(piv.verify_pin(b"invalid8").is_err()); }
+            assert_eq!(piv.pin_tries_left(), Ok(0));
+        }
+        s.reset_piv(SERIAL).unwrap();
+        assert!(!s.is_unlocked());
+        assert!(!s.has_vault().unwrap());
+        let mut card = s.into_card();
+        let mut piv = piv::Piv::new(&mut card);
+        piv.select().unwrap();
+        assert!(piv.get_data(OBJECT).unwrap().is_none());
+        assert_eq!(piv.pin_tries_left(), Ok(3));
+        if firmware >= [5, 3, 0] {
+            assert!(piv.slot_pubkey(0x83).unwrap().is_none());
+            assert_eq!(piv.pin_info(piv::REF_PUK).unwrap(), Some((true, 3)));
+        }
+        let s = Session::provision(card, PASS, &options).unwrap();
+        assert_eq!(s.entries().unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn piv_reset_refuses_biometric_keys_before_using_any_attempts() {
+    use p99_core::SmartCard;
+
+    struct Bio(MockYubiKey);
+    impl SmartCard for Bio {
+        fn transmit(&mut self, apdu: &[u8]) -> p99_core::Result<Vec<u8>> {
+            if apdu.starts_with(&[0x00, 0xf7, 0x00, 0x96]) {
+                return Ok(vec![0x07, 0x01, 0x00, 0x90, 0x00]);
+            }
+            self.0.transmit(apdu)
+        }
+
+        fn reader_id(&self) -> &str { self.0.reader_id() }
+    }
+
+    let mut piv = piv::Piv::new(Bio(MockYubiKey::new(1027)));
+    assert!(matches!(piv.reset_application(1027), Err(Error::Unsupported(_))));
+    assert_eq!(piv.pin_tries_left(), Ok(3));
+    assert_eq!(piv.pin_info(piv::REF_PUK).unwrap(), Some((true, 3)));
+}
+
+#[test]
 fn provisioning_refuses_a_card_with_a_custom_pin() {
     let mut card = MockYubiKey::new(1022);
     card.set_custom_pin(b"654321");

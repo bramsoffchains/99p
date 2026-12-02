@@ -326,6 +326,7 @@ public sealed unsafe class Session
     }
 
     public void Lock() => Native.p99_lock(ptr);
+    public void ResetPiv(uint expectedSerial) => Vault.Check(Native.p99_reset_piv(ptr, expectedSerial));
     public void Close() => Native.p99_close(ptr);
     public bool IsUnlocked => Native.p99_is_unlocked(ptr);
 

@@ -457,6 +457,40 @@ impl<C: SmartCard> Piv<C> {
         self.cmd([0x00, 0xFB, 0x00, 0x00], &[], "PIV reset").map(|_| ())
     }
 
+    /// Wipes PIV data on the confirmed YubiKey 5. The caller holds a card transaction.
+    pub fn reset_application(&mut self, expected_serial: u32) -> Result<()> {
+        self.select()?;
+        if expected_serial == 0 || self.serial()? != expected_serial {
+            return Err(Error::Invalid("the connected YubiKey's serial does not match"));
+        }
+        let fw = self.version()?;
+        if fw[0] != 5 {
+            return Err(Error::Unsupported("PIV reset in 99passwords requires a YubiKey 5"));
+        }
+        // Successful biometric metadata identifies a Bio key even before enrolment.
+        // On Bio Multi-protocol keys, blocking the PIN would also affect FIDO.
+        if fw >= [5, 3, 0] && self.metadata(0x96)?.is_some() {
+            return Err(Error::Unsupported("this YubiKey shares its PIN with FIDO and does not support a PIV-only reset"));
+        }
+        self.block_for_reset([0x00, 0x20, 0x00, REF_PIN], &[0xff; 8])?;
+        self.block_for_reset([0x00, 0x2C, 0x00, REF_PIN], &[0xff; 16])?;
+        self.reset()
+    }
+
+    /// FF padding with no PIN or PUK bytes, as in Yubico's reset procedure.
+    fn block_for_reset(&mut self, header: [u8; 4], empty: &[u8]) -> Result<()> {
+        for _ in 0..PIN_RETRIES {
+            let (_, sw) = self.transceive(header, empty)?;
+            match Self::pin_status(sw, "prepare PIV reset") {
+                Err(Error::PinBlocked | Error::WrongPin { tries_left: 0 }) => return Ok(()),
+                Err(Error::WrongPin { .. }) => continue,
+                Ok(()) => return Err(Error::Invalid("this YubiKey accepted an empty PIV credential")),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::Invalid("this YubiKey did not block the PIV credential"))
+    }
+
     /// ECDH with the on-card key; the user must touch the key, and the PIN
     /// must have been verified right before (PIN policy ALWAYS).
     pub fn ecdh(&mut self, slot: u8, point_uncompressed: &[u8]) -> Result<SecretBytes> {

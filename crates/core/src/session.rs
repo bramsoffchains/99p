@@ -414,6 +414,15 @@ impl<C: SmartCard> Session<C> {
         self.guard(r)
     }
 
+    /// Clears decrypted state and resets PIV on the selected physical card.
+    pub fn reset_piv(&mut self, expected_serial: u32) -> Result<()> {
+        if self.serial != expected_serial {
+            return Err(Error::Invalid("the connected YubiKey's serial does not match"));
+        }
+        self.state = None;
+        self.piv.reset_application(expected_serial)
+    }
+
     /// Encrypted `.99p` export to every known YubiKey and, optionally, a new
     /// recovery key (returned once, for the user to print).
     pub fn export_backup(&self, with_recovery_key: bool) -> Result<(Vec<u8>, Option<String>)> {

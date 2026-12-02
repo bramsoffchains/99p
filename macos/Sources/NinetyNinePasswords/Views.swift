@@ -13,6 +13,14 @@ struct RootView: View {
                 case .setup(let card): SetupFlow(card: card)
                 case .locked: UnlockView()
                 case .unlocked: VaultView()
+                case .resettingPiv:
+                    VStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Resetting YubiKey PIV…").font(.headline)
+                        Text("Keep the YubiKey connected until the reset finishes.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
 
@@ -45,6 +53,9 @@ struct RootView: View {
         .frame(width: FloatingPanel.size.width, height: FloatingPanel.height(for: model.screen))
         .background(Color(nsColor: .textBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: FloatingPanel.cornerRadius, style: .continuous))
+        .sheet(item: $model.resetTarget) { card in
+            PivResetConfirmation(card: card)
+        }
     }
 }
 

@@ -12,6 +12,7 @@ final class AppModel: ObservableObject {
         case setup(CardInfo)
         case locked
         case unlocked
+        case resettingPiv
     }
 
     enum Route: Hashable {
@@ -44,6 +45,7 @@ final class AppModel: ObservableObject {
     /// Short confirmation shown at the bottom of the panel ("Password copied").
     @Published var toast: String?
     @Published var passwordAttempts: PasswordAttempts?
+    @Published var resetTarget: CardInfo?
     /// YubiKeys holding this vault, for the backup screen.
     @Published var knownKeys: KnownKeys?
     private var fillReply: ((FillReply) -> Void)?
@@ -88,11 +90,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshCards() {
+    var currentCard: CardInfo? {
+        if case .setup(let card) = screen { return card }
+        return cards.first { $0.id == session?.reader }
+    }
+
+    func refreshCards(prefer preferred: CardInfo? = nil) {
         cards = (try? Vault.listCards()) ?? []
         if let s = session, cards.contains(where: { $0.id == s.reader }) { return }
         closeSession()
-        if let card = cards.first(where: { $0.has_vault }) {
+        if let preferred, let card = cards.first(where: { $0.serial == preferred.serial }) {
+            open(card)
+        } else if let card = cards.first(where: { $0.has_vault }) {
             open(card)
         } else if let card = cards.first {
             screen = .setup(card)
@@ -136,6 +145,7 @@ final class AppModel: ObservableObject {
     }
 
     func cardRemoved() {
+        guard screen != .resettingPiv else { return }
         // The FFI already locked and wiped the session.
         cancelFill(reqId: nil, notify: true)
         icons = [:]
@@ -148,6 +158,41 @@ final class AppModel: ObservableObject {
         closeSession()
         refreshCards()
         if case .unlocked = screen { screen = .locked }
+    }
+
+    func resetPiv(_ card: CardInfo) {
+        guard !busy, currentCard == card else {
+            error = "The selected YubiKey changed. Check the connected key and try again."
+            return
+        }
+        let active = session
+        busy = true
+        lock()
+        error = nil
+        screen = .resettingPiv
+        Task {
+            let failure: Error?
+            do {
+                try await vault.run {
+                    if let active {
+                        try active.resetPiv(expectedSerial: card.serial)
+                    } else {
+                        let temporary = try Session.open(card.id)
+                        defer { temporary.close() }
+                        try temporary.resetPiv(expectedSerial: card.serial)
+                    }
+                }
+                failure = nil
+            } catch { failure = error }
+            closeSession()
+            // Close the PC/SC handle before listing again, or the card list
+            // will still treat the active reader as holding a vault.
+            _ = try? await vault.run { }
+            refreshCards(prefer: card)
+            busy = false
+            if let failure { show(failure) }
+            else { flash("YubiKey PIV reset complete") }
+        }
     }
 
     // MARK: lock / unlock

@@ -52,6 +52,10 @@ P99Status p99_pin_tries(P99Session *s, uint32_t *out_left);
 /* Also reports the configured limit. out_limit may be NULL. A limit of 0
  * means unavailable on this firmware, and out_left is capped at 15. */
 P99Status p99_pin_attempts(P99Session *s, uint32_t *out_left, uint32_t *out_limit);
+/* Destructive PIV reset on a confirmed YubiKey 5, in one card transaction.
+ * Requires the current card to match expected_serial. Close and reopen the
+ * session to discover the reset card. Callable without unlocking the vault. */
+P99Status p99_reset_piv(P99Session *s, uint32_t expected_serial);
 void      p99_lock(P99Session *s);
 _Bool     p99_is_unlocked(P99Session *s);
 
@@ -128,7 +132,8 @@ P99Status p99_export_plain(P99Session *s, uint32_t format, P99Buf *out);
  * {"imported":12,"skipped":[{"line":4,"reason":".."}]} */
 P99Status p99_import_plain(P99Session *s, const uint8_t *data, size_t len, P99Buf *out_json);
 
-/* Plain Bitwarden login JSON import (SPEC 13.3). Pass NULL,0 for the password.
+/* Bitwarden login JSON import (SPEC 13.3). For a password-protected export,
+ * pass the export password as exact UTF-8 bytes. For plaintext pass NULL,0.
  * Same report as p99_import_plain; "line" is the item's one-based index. */
 P99Status p99_import_bitwarden(P99Session *s, const uint8_t *data, size_t len,
                                const uint8_t *password, size_t password_len, P99Buf *out_json);

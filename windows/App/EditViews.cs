@@ -368,6 +368,10 @@ public sealed class SettingsView : View
                 Action("Import Bitwarden JSON", "Logins from a plain or password-protected Bitwarden export.", ImportBitwarden)),
             Group("Take passwords out",
                 Action("Export to another app", "An unencrypted CSV or JSON file, for moving to another password manager.", ExportOther)),
+            Group("YubiKey", Action("Reset YubiKey PIV…", "Erase this key’s vault and other PIV data so you can set it up again.", () =>
+            {
+                if (Model.CurrentCard is { } card) PivResetDialog.Open(Model, card);
+            })),
             Small($"99passwords {typeof(SettingsView).Assembly.GetName().Version?.ToString(3)} for Windows · MIT licence"));
         body.Margin = new Thickness(16, 4, 16, 20);
         var header = Header("Settings", () => Model.Go(new Route.List()));

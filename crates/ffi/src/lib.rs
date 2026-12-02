@@ -358,6 +358,11 @@ pub unsafe extern "C" fn p99_unlock(s: *mut P99Session, pass: *const u8, pass_le
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_reset_piv(s: *mut P99Session, expected_serial: u32) -> P99Status {
+    guard(|| txn(&mut *unsafe { session(s) }?, |s| s.reset_piv(expected_serial)))
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn p99_pin_tries(s: *mut P99Session, out_left: *mut u32) -> P99Status {
     unsafe { p99_pin_attempts(s, out_left, std::ptr::null_mut()) }
 }

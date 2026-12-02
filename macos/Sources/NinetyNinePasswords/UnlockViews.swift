@@ -32,13 +32,14 @@ struct SetupFlow: View {
         if started {
             SetupView(card: card)
         } else {
-            IntroView { started = true }
+            IntroView(card: card) { started = true }
         }
     }
 }
 
 /// Explains the app in three points before setup.
 struct IntroView: View {
+    let card: CardInfo
     let next: () -> Void
 
     var body: some View {
@@ -63,10 +64,13 @@ struct IntroView: View {
                 .padding(.vertical, 20)
             }
             Divider()
-            Button("Set up this YubiKey", action: next)
-                .buttonStyle(PillButtonStyle(fullWidth: true))
-                .keyboardShortcut(.defaultAction)
-                .padding(16)
+            VStack(spacing: 9) {
+                Button("Set up this YubiKey", action: next)
+                    .buttonStyle(PillButtonStyle(fullWidth: true))
+                    .keyboardShortcut(.defaultAction)
+                PivResetLink(card: card)
+            }
+            .padding(16)
         }
     }
 
@@ -192,6 +196,7 @@ struct SetupView: View {
                     }
                     PasswordAttemptLimitField(value: $attempts).disabled(model.busy)
                     VaultStorageModePicker(singleBank: $singleBank).disabled(model.busy)
+                    PivResetLink(card: card)
                 }
                 .padding(24)
             }
@@ -283,6 +288,7 @@ struct UnlockView: View {
                             .font(.system(size: 11)).foregroundStyle(n <= 10 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                     }
                 }
+                if !model.touchPrompt, let card = model.currentCard { PivResetLink(card: card) }
             }
             .padding(.horizontal, 32)
             .padding(.top, 62)
@@ -344,5 +350,46 @@ struct UnlockView: View {
         guard !pass.isEmpty else { return }
         model.unlock(pass)
         pass = ""
+    }
+}
+
+struct PivResetLink: View {
+    @EnvironmentObject var model: AppModel
+    let card: CardInfo
+
+    var body: some View {
+        Button("Reset YubiKey PIV…") { model.resetTarget = card }
+            .buttonStyle(.link)
+            .disabled(model.busy)
+    }
+}
+
+struct PivResetConfirmation: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmation = ""
+    let card: CardInfo
+
+    var body: some View {
+        let serial = String(card.serial)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Reset YubiKey PIV", systemImage: "exclamationmark.triangle.fill").font(.headline)
+            Text("This permanently erases the vault and other user PIV keys, certificates and data on YubiKey \(serial). Verify any backups you need before continuing.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("PIV credentials return to factory defaults. Passkeys and other YubiKey 5 applications are unaffected.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Type serial \(serial) to confirm", text: $confirmation).fieldBackground()
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Erase PIV", role: .destructive) {
+                    dismiss()
+                    model.resetPiv(card)
+                }
+                .disabled(confirmation != serial || model.busy)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
     }
 }

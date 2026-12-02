@@ -34,23 +34,10 @@ fn main() {
                 Ok(())
             }
             Some("piv-reset") if args.get(1) == Some(&serial.to_string()) => {
-                // A reset only works once both PIN and PUK are blocked.
-                let bad = b"\x00\x00\x00\x00\x00\x00\x00\x00";
-                loop {
-                    match piv.verify_pin(bad) {
-                        Err(Error::WrongPin { .. }) => {}
-                        Err(Error::PinBlocked) => break,
-                        r => return r.and(Err(Error::Invalid("PIN accepted"))),
-                    }
-                }
-                loop {
-                    match piv.unblock_pin(bad, bad) {
-                        Err(Error::WrongPin { .. }) => {}
-                        Err(Error::PinBlocked) => break,
-                        r => return r.and(Err(Error::Invalid("PUK accepted"))),
-                    }
-                }
-                piv.reset()?;
+                piv.card.begin()?;
+                let result = piv.reset_application(serial);
+                piv.card.end();
+                result?;
                 println!("PIV application of YubiKey {serial} reset");
                 Ok(())
             }

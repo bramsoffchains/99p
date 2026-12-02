@@ -51,6 +51,7 @@ internal static unsafe class Native
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_unlock(IntPtr s, byte* pass, nuint passLen);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_pin_tries(IntPtr s, out uint left);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_pin_attempts(IntPtr s, out uint left, out uint limit);
+    [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_reset_piv(IntPtr s, uint expectedSerial);
     [DllImport(Lib, CallingConvention = CC)] public static extern void p99_lock(IntPtr s);
     [DllImport(Lib, CallingConvention = CC)][return: MarshalAs(UnmanagedType.U1)] public static extern bool p99_is_unlocked(IntPtr s);
     [DllImport(Lib, CallingConvention = CC)] public static extern void p99_set_touch_callback(IntPtr s, P99TouchFn? fn, IntPtr ctx);

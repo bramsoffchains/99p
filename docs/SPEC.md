@@ -337,6 +337,7 @@ below is in the core's PIV client, so `MockYubiKey` covers it all.
 | Generate key | `00 47 00 82` | `AC 09 80 01 11 AA 01 03 AB 01 02` (P-256, PIN always, touch always) → `7F 49 .. 86 41 04 X Y` |
 | VERIFY PIN | `00 20 00 80` | PIN padded with `FF` to 8 bytes; no data asks for the tries left (`63Cx`, capped at 15) |
 | PIN / PUK metadata | `00 F7 00 80` / `81` | 05 is-default, 06 (total, remaining) tries (fw ≥ 5.3) |
+| Bio metadata | `00 F7 00 96` | Present on Bio keys, including those with no fingerprints enrolled |
 | Change PIN / PUK | `00 24 00 80` / `81` | old (8) \|\| new (8), padded |
 | Unblock PIN | `00 2C 00 80` | PUK (8) \|\| new PIN (8), padded |
 | Set PIN retries | `00 FA <pin> <puk>` | YubiKey only; needs mgmt auth **and** a verified PIN; resets PIN and PUK to `123456` / `12345678` |
@@ -405,6 +406,21 @@ management key authentication.
 
 A crash after step 6 leaves a card with a non-default PIN and no vault;
 setting it up again needs a PIV reset first.
+
+**Resetting PIV.** The desktop apps offer **Reset YubiKey PIV** in Settings,
+on the unlock screen, and during setup, including when no vault can be opened.
+The user types the serial displayed as plain digits in the confirmation. In one card
+transaction, re-read the serial and check for supported YubiKey 5 hardware
+before using any PIN or PUK attempts. Reject Bio keys with shared authentication.
+Block the PIN and PUK if needed, then send PIV RESET (§7). Close the old session
+and re-list the card. When the target has no vault, open its setup screen.
+An interruption may leave the credentials blocked before the erase completes.
+The same confirmed operation can be retried on that key.
+
+PIV reset erases the on-card vault and other user PIV keys, certificates
+and data, and restores the factory PIV credentials and retry counters.
+The attestation slot F9 and other YubiKey 5 applications are unaffected.
+The CLI command `99p piv-reset <serial>` uses the same reset procedure.
 
 ### 8.2 Crash-safe management key rotation
 
@@ -554,6 +570,11 @@ entry points use 255. Retries belong to each physical YubiKey and a correct
 password restores its counter. Settings shows the configured limit on
 hardware that can report it. Existing keys retain their limit. To set a
 different limit, provision or clone a fresh key.
+
+- `p99_reset_piv` accepts a selected session and a confirmed card serial.
+  It does not require unlocking the vault. It clears session secrets and
+  uses one exclusive card transaction to reset the confirmed YubiKey 5 (§8.1).
+  Close and re-list the card afterwards to discover the fresh PIV state.
 
 ### 11.3 Entry JSON (`p99_upsert_entry`)
 
