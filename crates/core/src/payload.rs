@@ -1,8 +1,10 @@
 //! Plaintext framing before AEAD, SPEC §6.1: header, optional raw DEFLATE, 1 KiB padding.
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::codec;
 use crate::error::{Error, Result};
+use crate::model::Vault;
 use crate::secret::SecretBytes;
 
 pub const SCHEMA_V: u16 = 1;
@@ -15,7 +17,10 @@ pub fn ct_len_for(body_len: usize) -> usize {
 
 /// Frames `body`, compressing it when that helps, and pads to `ct_len − 16`.
 /// With `pad = false` (exports) no padding is added.
-pub fn pack(body: &[u8], pad: bool) -> Vec<u8> {
+pub fn pack(body: &[u8], pad: bool) -> Result<Vec<u8>> {
+    if body.len() > INFLATE_CAP {
+        return Err(Error::Capacity { needed: body.len(), available: INFLATE_CAP });
+    }
     let mut z = miniz_oxide::deflate::compress_to_vec(body, 10);
     let (method, stored): (u8, &[u8]) = if z.len() < body.len() {
         (1, &z)
@@ -36,7 +41,16 @@ pub fn pack(body: &[u8], pad: bool) -> Vec<u8> {
     out.extend_from_slice(stored);
     out.resize(total, 0);
     z.zeroize();
-    out
+    Ok(out)
+}
+
+/// Uses the same framing and decoder for new saves and encrypted exports.
+pub(crate) fn pack_vault(vault: &Vault, pad: bool) -> Result<Zeroizing<Vec<u8>>> {
+    let body = Zeroizing::new(codec::encode_vault(vault));
+    let packed = Zeroizing::new(pack(&body, pad)?);
+    let (_, decoded) = unpack(&packed)?;
+    codec::decode_vault(decoded.as_slice())?;
+    Ok(packed)
 }
 
 /// Returns `(schema_v, body)`. A newer `schema_v` is reported to the caller,
@@ -55,7 +69,8 @@ pub fn unpack(pt: &[u8]) -> Result<(u16, SecretBytes)> {
         return Err(Error::Format("payload too large"));
     }
     let body = match pt[2] {
-        0 => SecretBytes::new(stored),
+        0 if body_len == raw_len => SecretBytes::new(stored),
+        0 => return Err(Error::Format("uncompressed payload length")),
         1 => {
             let mut v = miniz_oxide::inflate::decompress_to_vec_with_limit(stored, raw_len)
                 .map_err(|_| Error::Format("inflate"))?;

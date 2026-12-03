@@ -32,13 +32,14 @@ struct SetupFlow: View {
         if started {
             SetupView(card: card)
         } else {
-            IntroView { started = true }
+            IntroView(card: card) { started = true }
         }
     }
 }
 
 /// Explains the app in three points before setup.
 struct IntroView: View {
+    let card: CardInfo
     let next: () -> Void
 
     var body: some View {
@@ -63,10 +64,13 @@ struct IntroView: View {
                 .padding(.vertical, 20)
             }
             Divider()
-            Button("Set up this YubiKey", action: next)
-                .buttonStyle(PillButtonStyle(fullWidth: true))
-                .keyboardShortcut(.defaultAction)
-                .padding(16)
+            VStack(spacing: 9) {
+                Button("Set up this YubiKey", action: next)
+                    .buttonStyle(PillButtonStyle(fullWidth: true))
+                    .keyboardShortcut(.defaultAction)
+                PivResetLink(card: card)
+            }
+            .padding(16)
         }
     }
 
@@ -160,8 +164,11 @@ struct SetupView: View {
     @Local private var pass = ""
     @Local private var confirm = ""
     @Local private var label = "My YubiKey"
+    @Local private var singleBank = false
+    @Local private var attempts = String(UInt8.max)
 
-    var ready: Bool { !pass.isEmpty && pass == confirm && !model.busy }
+    var attemptLimit: UInt8? { PasswordAttemptLimitField.parse(attempts) }
+    var ready: Bool { !pass.isEmpty && pass == confirm && attemptLimit != nil && !model.busy }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -174,7 +181,7 @@ struct SetupView: View {
                             Text("On YubiKey \(String(card.serial))").font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Text("There is no way to recover the master password. After 255 wrong tries the YubiKey blocks itself for good and the vault on it is gone. You can clone it to a backup key later.")
+                    Text("Keep your master password safe. You can clone this vault to a backup YubiKey after setup.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     labelledField("name") { TextField("My YubiKey", text: $label).fieldBackground() }
                     labelledField("master password") {
@@ -187,11 +194,17 @@ struct SetupView: View {
                     if !confirm.isEmpty && pass != confirm {
                         Text("The two master passwords don't match.").font(.system(size: 12)).foregroundStyle(.red)
                     }
+                    PasswordAttemptLimitField(value: $attempts).disabled(model.busy)
+                    VaultStorageModePicker(singleBank: $singleBank).disabled(model.busy)
+                    PivResetLink(card: card)
                 }
                 .padding(24)
             }
             Divider()
-            Button { model.provision(card, passphrase: pass, label: label) } label: {
+            Button {
+                guard let attemptLimit else { return }
+                model.provision(card, passphrase: pass, label: label, singleBank: singleBank, pinAttempts: attemptLimit)
+            } label: {
                 HStack(spacing: 8) {
                     if model.busy { ProgressView().controlSize(.small).tint(Brand.navy) }
                     Text("Create vault")
@@ -201,6 +214,31 @@ struct SetupView: View {
             .keyboardShortcut(.defaultAction)
             .disabled(!ready)
             .padding(16)
+        }
+    }
+}
+
+struct PasswordAttemptLimitField: View {
+    @Binding var value: String
+
+    static func parse(_ value: String) -> UInt8? {
+        guard let count = UInt8(value.trimmingCharacters(in: .whitespaces)), count > 0 else { return nil }
+        return count
+    }
+
+    var body: some View {
+        labelledField("failed password attempt limit") {
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("1–255", text: $value).fieldBackground()
+                    .accessibilityLabel("Failed password attempt limit")
+                if Self.parse(value) == nil {
+                    Text("Enter a whole number from 1 to 255.").foregroundStyle(.red)
+                } else {
+                    Text("This YubiKey blocks permanently after that many consecutive wrong master passwords.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.system(size: 12))
         }
     }
 }
@@ -240,16 +278,17 @@ struct UnlockView: View {
                 Tagline().padding(.bottom, 14)
                 if model.touchPrompt {
                     TouchPromptView()
-                } else if model.pinTriesLeft == 0 {
+                } else if model.passwordAttempts?.remaining == 0 {
                     blocked
                 } else {
                     field
-                    // Only after 10 wrong passphrases, so a typo or two stays quiet.
-                    if let n = model.pinTriesLeft, n <= AppModel.showTriesBelow {
-                        Text("\(n) wrong \(n == 1 ? "master password" : "master passwords") left before this YubiKey blocks")
+                    if let attempts = model.passwordAttempts {
+                        let n = attempts.remaining
+                        Text("\(attempts.isLowerBound ? "At least " : "")\(n) failed \(n == 1 ? "attempt" : "attempts") left before this YubiKey blocks")
                             .font(.system(size: 11)).foregroundStyle(n <= 10 ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                     }
                 }
+                if !model.touchPrompt, let card = model.currentCard { PivResetLink(card: card) }
             }
             .padding(.horizontal, 32)
             .padding(.top, 62)
@@ -297,12 +336,12 @@ struct UnlockView: View {
             .strokeBorder(focused ? Brand.label.opacity(0.45) : Color(nsColor: .separatorColor), lineWidth: focused ? 2.5 : 0.5))
     }
 
-    /// After 255 wrong passphrases the PIN is blocked and there is no PUK.
+    /// Once all attempts are used, this card cannot open the vault again.
     var blocked: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("This YubiKey is blocked", systemImage: "lock.slash")
                 .font(.system(size: 13, weight: .semibold)).foregroundStyle(.red)
-            Text("The master password was wrong 255 times, so the key locked itself for good and the vault on it can't be opened. Use a backup key, or reset this one and set it up again.")
+            Text("This YubiKey used all its password attempts and can no longer open its vault. Use a backup YubiKey or a backup file with its recovery key.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -311,5 +350,46 @@ struct UnlockView: View {
         guard !pass.isEmpty else { return }
         model.unlock(pass)
         pass = ""
+    }
+}
+
+struct PivResetLink: View {
+    @EnvironmentObject var model: AppModel
+    let card: CardInfo
+
+    var body: some View {
+        Button("Reset YubiKey PIV…") { model.resetTarget = card }
+            .buttonStyle(.link)
+            .disabled(model.busy)
+    }
+}
+
+struct PivResetConfirmation: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmation = ""
+    let card: CardInfo
+
+    var body: some View {
+        let serial = String(card.serial)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Reset YubiKey PIV", systemImage: "exclamationmark.triangle.fill").font(.headline)
+            Text("This permanently erases the vault and other user PIV keys, certificates and data on YubiKey \(serial). Verify any backups you need before continuing.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("PIV credentials return to factory defaults. Passkeys and other YubiKey 5 applications are unaffected.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Type serial \(serial) to confirm", text: $confirmation).fieldBackground()
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Erase PIV", role: .destructive) {
+                    dismiss()
+                    model.resetPiv(card)
+                }
+                .disabled(confirmation != serial || model.busy)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
     }
 }

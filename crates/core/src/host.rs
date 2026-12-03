@@ -54,6 +54,58 @@ pub fn normalize(input: &str) -> Result<String> {
     Ok(host)
 }
 
+/// A website from an import, with a port only when it needs exact-origin storage.
+pub(crate) fn import_website(input: &str) -> Option<(String, Option<u16>)> {
+    let input = input.trim();
+    let absolute = input.split_once("://").filter(|(scheme, _)| !scheme.contains(['/', '?', '#']));
+    let (scheme, url) = absolute.unwrap_or(("https", input));
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority = url.split(['/', '?', '#']).next()?;
+    if authority.contains(['@', '\\'])
+        || authority.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    let (name, port) = if authority.starts_with('[') {
+        let (name, suffix) = authority.split_once(']')?;
+        let port = if suffix.is_empty() { None } else { Some(suffix.strip_prefix(':')?) };
+        let ip = name[1..].parse::<std::net::Ipv6Addr>().ok()?;
+        let name = if ip.to_ipv4_mapped().is_some() {
+            let parts = ip.segments();
+            format!("[::ffff:{:x}:{:x}]", parts[6], parts[7])
+        } else {
+            format!("[{ip}]")
+        };
+        (name, port)
+    } else {
+        let (name, port) = authority.split_once(':')
+            .map_or((authority, None), |(h, p)| (h, Some(p)));
+        let host = normalize(name).ok()?;
+        if !host.contains('.') && host != "localhost" && absolute.is_none() {
+            return None;
+        }
+        if port.is_some() && name.ends_with('.') {
+            return None;
+        }
+        (host, port)
+    };
+    let port = match port {
+        None => None,
+        Some(p) if https && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            match p.parse::<u16>().ok()? {
+                0 => return None,
+                443 => None,
+                n => Some(n),
+            }
+        }
+        _ => return None,
+    };
+    Some((name, port))
+}
+
 fn strip_www(h: &str) -> &str {
     h.strip_prefix("www.")
         .filter(|r| r.contains('.'))
@@ -131,6 +183,27 @@ mod tests {
             "github.com%2eevil.net",
         ] {
             assert!(normalize(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn imports_websites_without_downgrading_ports_or_accepting_userinfo() {
+        for (uri, host, port) in [
+            ("example.com/signin", "example.com", None),
+            ("https://Login.Example.com:443/", "login.example.com", None),
+            ("https://Storage.Example.com:08443/#/signin", "storage.example.com", Some(8443)),
+            ("https://[2001:0db8::1]:9443/", "[2001:db8::1]", Some(9443)),
+            ("https://[::ffff:192.0.2.1]:8443/", "[::ffff:c000:201]", Some(8443)),
+        ] {
+            assert_eq!(import_website(uri), Some((host.into(), port)), "{uri}");
+        }
+        for uri in [
+            "http://example.com:8443", "https://example.com:65536", "https://example.com:0",
+            "https://example.com:+8443", "https://example.com:", "https://example.com :8443",
+            "https://example.com@other.example.com:8443", "https://example.com\\@other.example.com",
+            "https://[2001:db8::1]extra:8443", "androidapp://com.example.test",
+        ] {
+            assert_eq!(import_website(uri), None, "{uri}");
         }
     }
 

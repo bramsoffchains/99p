@@ -9,8 +9,10 @@ struct BackupKeysView: View {
     @EnvironmentObject var model: AppModel
     @Local private var others: [CardInfo] = []
     @Local private var label = "Backup YubiKey"
+    @Local private var attempts: String? = nil
 
     var known: KnownKeys? { model.knownKeys }
+    var attemptText: String { attempts ?? String(model.passwordAttempts?.limit ?? Int(UInt8.max)) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,16 +102,20 @@ struct BackupKeysView: View {
                         }
                     }
                     labelledField("name") { TextField("Backup YubiKey", text: $label).fieldBackground() }
+                    PasswordAttemptLimitField(value: Binding(get: { attemptText }, set: { attempts = $0 }))
+                        .disabled(model.busy)
                     Text("This gives the key its own vault slot and a new PIV management key. No touch needed.")
                         .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
                         if model.busy { ProgressView().controlSize(.small) }
                         Button("Clone to this key") {
-                            Task { _ = await model.cloneTo(card, label: label.trimmingCharacters(in: .whitespaces)) }
+                            guard let limit = PasswordAttemptLimitField.parse(attemptText) else { return }
+                            Task { _ = await model.cloneTo(card, label: label.trimmingCharacters(in: .whitespaces), pinAttempts: limit) }
                         }
                         .buttonStyle(PillButtonStyle())
-                        .disabled(model.busy || label.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(model.busy || label.trimmingCharacters(in: .whitespaces).isEmpty
+                                  || PasswordAttemptLimitField.parse(attemptText) == nil)
                     }
                 }
                 .padding(14)

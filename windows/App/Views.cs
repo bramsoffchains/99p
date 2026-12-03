@@ -47,16 +47,29 @@ public sealed class SetupView : View
     readonly PasswordBox pass = Secret(), confirm = Secret();
     readonly TextBlock mismatch = Small("The two master passwords don't match.", Danger);
     readonly TextBlock strength = Small("");
+    readonly ComboBox storageMode = StorageModePicker();
+    readonly TextBox attempts = Field(byte.MaxValue.ToString());
+    readonly Button introReset, setupReset;
     bool started;
     readonly Grid host = new();
 
     public SetupView(AppModel m, CardInfo card) : base(m)
     {
         var name = Field("My YubiKey");
-        create = Button("Create vault", () => Model.Provision(card, pass.Password, name.Text.Trim()), full: true);
+        void Provision()
+        {
+            if (ParsePasswordAttemptLimit(attempts) is { } limit)
+                Model.Provision(card, pass.Password, name.Text.Trim(), storageMode.SelectedIndex == 1, limit);
+        }
+        create = Button("Create vault", Provision, full: true);
+        introReset = Button("Reset YubiKey PIV…", () => PivResetDialog.Open(Model, card), prominent: false);
+        setupReset = Button("Reset YubiKey PIV…", () => PivResetDialog.Open(Model, card), prominent: false);
         pass.PasswordChanged += (_, _) => Update();
         confirm.PasswordChanged += (_, _) => Update();
-        confirm.KeyDown += (_, e) => { if (e.Key == Key.Enter && create.IsEnabled) Model.Provision(card, pass.Password, name.Text.Trim()); };
+        attempts.TextChanged += (_, _) => Update();
+        confirm.KeyDown += (_, e) => { if (e.Key == Key.Enter && create.IsEnabled) Provision(); };
+        var storageDetail = Small(StorageModeDetail(false));
+        storageMode.SelectionChanged += (_, _) => storageDetail.Text = StorageModeDetail(storageMode.SelectedIndex == 1);
 
         var intro = Bottom(
             Stack(16,
@@ -67,16 +80,18 @@ public sealed class SetupView : View
                 Point("Master password plus a touch", "Unlocking takes your master password and a tap on the key. One without the other gets nothing."),
                 Point("Unplug to lock", "Pull the key out and the vault locks straight away."),
                 Point("Still your YubiKey", "Passkeys, one-time codes and everything else on the key keep working as before. 99passwords only uses its smart-card (PIV) area.")),
-            Button("Set up this YubiKey", () => { started = true; Show(); Focus = pass; pass.Focus(); }, full: true));
+            Stack(8, Button("Set up this YubiKey", () => { started = true; Show(); Focus = pass; pass.Focus(); }, full: true), introReset));
 
         var form = Bottom(
             Stack(14,
                 Row(12, LogoImage(44), Stack(2, Text("Create your vault", 17, bold: true), Small($"On YubiKey {card.Serial}"))),
-                Text("There is no way to recover the master password. After 255 wrong tries the YubiKey blocks itself for good and the vault on it is gone. You can clone it to a backup key later.", 12.5, color: Muted),
+                Text("Keep your master password safe. You can clone this vault to a backup YubiKey after setup.", 12.5, color: Muted),
                 Labelled("name", name),
                 Labelled("master password", Stack(6, pass, strength)),
                 Labelled("repeat master password", confirm),
-                mismatch),
+                mismatch,
+                PasswordAttemptLimitField(attempts),
+                Labelled("storage mode", Stack(6, storageMode, storageDetail)), setupReset),
             create);
         intro.Tag = "intro";
         form.Tag = "form";
@@ -97,7 +112,9 @@ public sealed class SetupView : View
     public override void Update()
     {
         var p = pass.Password;
-        create.IsEnabled = p.Length > 0 && p == confirm.Password && !Model.Busy;
+        create.IsEnabled = p.Length > 0 && p == confirm.Password && ParsePasswordAttemptLimit(attempts) != null && !Model.Busy;
+        attempts.IsEnabled = storageMode.IsEnabled = !Model.Busy;
+        introReset.IsEnabled = setupReset.IsEnabled = !Model.Busy;
         mismatch.Visibility = confirm.Password.Length > 0 && p != confirm.Password ? Visibility.Visible : Visibility.Collapsed;
         var s = Strength.Of(p);
         strength.Text = p.Length == 0 ? "" : s.Label;
@@ -156,6 +173,7 @@ public sealed class UnlockView : View
     readonly PasswordBox pass = new();
     readonly TextBox shown = new();
     readonly Button reveal, go;
+    readonly Button reset;
     readonly Border field, ring, touch;
     readonly ProgressBar spinner = new() { IsIndeterminate = true, Width = 18, Height = 3, Foreground = Ui.Label, Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
     readonly TextBlock tries = Small("");
@@ -214,7 +232,13 @@ public sealed class UnlockView : View
         touch = TouchPrompt();
         blocked = Stack(6,
             Text("This YubiKey is blocked", 13, bold: true, color: Danger),
-            Text("The master password was wrong 255 times, so the key locked itself for good and the vault on it can't be opened. Use a backup key, or reset this one and set it up again.", 12, color: Muted));
+            Text("This YubiKey used all its password attempts and can no longer open its vault. Use a backup YubiKey or a backup file with its recovery key.", 12, color: Muted));
+        reset = Button("Reset YubiKey PIV…", () =>
+        {
+            if (Model.CurrentCard is { } card) PivResetDialog.Open(Model, card);
+        }, prominent: false);
+        reset.HorizontalAlignment = HorizontalAlignment.Center;
+        reset.Margin = new Thickness(0, 8, 0, 0);
 
         var tagline = Text("I got 99passwords, but a breach ain't one.", 12.5, color: Muted);
         tagline.FontStyle = FontStyles.Italic;
@@ -223,7 +247,7 @@ public sealed class UnlockView : View
         tries.HorizontalAlignment = HorizontalAlignment.Center;
         tries.Margin = new Thickness(0, 10, 0, 0);
         var lower = new StackPanel { Margin = new Thickness(32, 62, 32, 0) };
-        foreach (var e in new UIElement[] { tagline, ring, touch, blocked, tries }) lower.Children.Add(e);
+        foreach (var e in new UIElement[] { tagline, ring, touch, blocked, tries, reset }) lower.Children.Add(e);
 
         // Grey band, its bottom hairline, then the logo sitting on that edge.
         var band = new Border { Height = Band, Background = BandGrey, BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), VerticalAlignment = VerticalAlignment.Top };
@@ -269,22 +293,65 @@ public sealed class UnlockView : View
 
     public override void Update()
     {
-        var isBlocked = Model.PinTriesLeft == 0;
+        var isBlocked = Model.PasswordAttempts?.Remaining == 0;
         blocked.Visibility = isBlocked ? Visibility.Visible : Visibility.Collapsed;
         touch.Visibility = Model.TouchPrompt && !isBlocked ? Visibility.Visible : Visibility.Collapsed;
+        reset.Visibility = Model.TouchPrompt || Model.CurrentCard == null ? Visibility.Collapsed : Visibility.Visible;
+        reset.IsEnabled = !Model.Busy;
         ring.Visibility = isBlocked || Model.TouchPrompt ? Visibility.Collapsed : Visibility.Visible;
         spinner.Visibility = Model.Busy ? Visibility.Visible : Visibility.Collapsed;
         reveal.Visibility = go.Visibility = Model.Busy ? Visibility.Collapsed : Visibility.Visible;
         go.IsEnabled = pass.Password.Length > 0;
         ((TextBlock)go.Content).Foreground = pass.Password.Length > 0 ? Ui.Label : Brushes.LightGray;
         pass.IsEnabled = shown.IsEnabled = !Model.Busy;
-        // Only after 10 wrong passphrases, so a typo or two stays quiet.
-        if (Model.PinTriesLeft is { } n && n <= AppModel.ShowTriesBelow && !isBlocked)
+        if (Model.PasswordAttempts is { Remaining: > 0 } attempts && !Model.TouchPrompt)
         {
-            tries.Text = $"{n} wrong master password{(n == 1 ? "" : "s")} left before this YubiKey blocks";
+            var n = attempts.Remaining;
+            tries.Text = $"{(attempts.IsLowerBound ? "At least " : "")}{n} failed attempt{(n == 1 ? "" : "s")} left before this YubiKey blocks";
             tries.Foreground = n <= 10 ? Warn : Muted;
         }
         else tries.Text = "";
+    }
+}
+
+public sealed class ResettingPivView : View
+{
+    public ResettingPivView(AppModel m) : base(m)
+    {
+        var content = Stack(10, Text("Resetting YubiKey PIV…", 17, bold: true),
+            Small("Keep the YubiKey connected until the reset finishes."));
+        content.HorizontalAlignment = HorizontalAlignment.Center;
+        content.VerticalAlignment = VerticalAlignment.Center;
+        Root = content;
+    }
+}
+
+static class PivResetDialog
+{
+    public static void Open(AppModel model, CardInfo card)
+    {
+        if (model.Busy) return;
+        var dialog = new Window
+        {
+            Title = "Reset YubiKey PIV", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = PanelWindow.Current, ShowInTaskbar = false,
+        };
+        var serial = Field(hint: $"Type serial {card.Serial} to confirm");
+        var erase = Button("Erase PIV", () => dialog.DialogResult = true);
+        erase.IsEnabled = false;
+        serial.TextChanged += (_, _) => erase.IsEnabled = serial.Text == card.Serial.ToString();
+        var cancel = Button("Cancel", () => dialog.DialogResult = false, prominent: false);
+        cancel.IsCancel = true;
+        dialog.Content = new Border
+        {
+            Width = 400, Padding = new Thickness(18),
+            Child = Stack(10,
+                Text($"This permanently erases the vault and other user PIV keys, certificates and data on YubiKey {card.Serial}. Verify any backups you need before continuing."),
+                Small("PIV credentials return to factory defaults. Passkeys and other YubiKey 5 applications are unaffected."),
+                serial, Row(8, cancel, erase)),
+        };
+        dialog.Loaded += (_, _) => serial.Focus();
+        if (PanelWindow.Modal(dialog.ShowDialog) == true && serial.Text == card.Serial.ToString()) model.ResetPiv(card);
     }
 }
 
@@ -374,9 +441,9 @@ public sealed class ListView : View
 
     List<EntryInfo> Visible()
     {
-        // While filling, show the site's matches first (all of them if nothing is typed).
         if (Model.Fill != null && search.Text.Trim().Length == 0) return Model.FillMatches;
-        return Model.Filtered(search.Text);
+        var found = Model.Filtered(search.Text);
+        return Model.Fill == null ? found : found.Where(e => Model.FillMatches.Any(m => m.Id == e.Id)).ToList();
     }
 
     void Pick(EntryInfo e)
@@ -399,7 +466,7 @@ public sealed class ListView : View
             var dock = new DockPanel();
             DockPanel.SetDock(cancel, Dock.Right);
             dock.Children.Add(cancel);
-            dock.Children.Add(Stack(2, Text($"Fill into {f.Host}?", 13, bold: true), Small($"Pick {what}. Enter fills the first one.")));
+            dock.Children.Add(Stack(2, Text($"Fill into {f.Origin}?", 13, bold: true), Small($"Pick {what}. Enter fills the first one.")));
             fillBanner.Child = dock;
             fillBanner.Visibility = Visibility.Visible;
         }

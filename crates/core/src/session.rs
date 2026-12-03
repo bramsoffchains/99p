@@ -24,6 +24,8 @@ pub struct ProvisionOptions {
     /// factory default. Without it, provisioning stops with `ManagementKey`
     /// instead of overwriting anything.
     pub current_mgmt_key: Option<Vec<u8>>,
+    /// Consecutive incorrect master passwords allowed before this card blocks.
+    pub pin_attempts: u8,
 }
 
 impl Default for ProvisionOptions {
@@ -31,6 +33,7 @@ impl Default for ProvisionOptions {
         ProvisionOptions {
             label: "YubiKey".into(),
             current_mgmt_key: None,
+            pin_attempts: piv::PIN_RETRIES,
         }
     }
 }
@@ -48,14 +51,45 @@ pub struct Capacity {
 struct Unlocked {
     vault: Vault,
     p: SecretBytes,
+    kdf_id: u8,
     salt: [u8; 16],
     uuid: [u8; 16],
     revision: u64,
-    active_bank: Option<u8>,
+    committed: Option<CommittedBank>,
     read_only: bool,
     /// Serials of cards that hold the current vault (and so its management
     /// keys). Only those may finish a management key rotation (SPEC §8.2).
     on_card: Vec<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CommittedBank {
+    bank: u8,
+    revision: u64,
+    digest: [u8; 32],
+}
+
+impl CommittedBank {
+    fn loaded(bank: &store::Loaded) -> Self {
+        Self { bank: bank.bank, revision: bank.header.revision, digest: bank.header.digest }
+    }
+}
+
+const STALE_VAULT: Error = Error::Invalid("vault changed on this YubiKey; lock and unlock it before retrying");
+
+fn check_committed<C: SmartCard>(
+    piv: &mut Piv<C>,
+    expected: Option<CommittedBank>,
+) -> Result<Option<store::Loaded>> {
+    let current = match store::load(piv) {
+        Ok(current) => Some(current),
+        Err(Error::NoValidVault) => None,
+        Err(e) => return Err(e),
+    };
+    if current.as_ref().map(CommittedBank::loaded) != expected {
+        return Err(STALE_VAULT);
+    }
+    Ok(current)
 }
 
 /// Seconds since the Unix epoch (0 if the clock is before it).
@@ -81,18 +115,21 @@ fn identify<D: SmartCard>(piv: &mut Piv<D>) -> Result<(u32, [u8; 3])> {
 }
 
 /// SPEC §8.1 steps 1 to 6 and §8.2 step 1. Sets the PIN derived from `p`
-/// with 255 tries and blocks the PUK, so the PIN cannot be reset. Leaves the card authenticated with its current
+/// with the chosen limit and blocks the PUK, so the PIN cannot be reset. Leaves the card authenticated with its current
 /// management key, which the returned record keeps as `mgmt_key_prev` until
 /// the rotation completes.
 fn provision_card<D: SmartCard>(
     piv: &mut Piv<D>,
-    serial: u32,
-    fw: [u8; 3],
+    (serial, fw): (u32, [u8; 3]),
     label: &str,
     current: Option<&[u8]>,
     p: &[u8],
     now: u32,
+    pin_attempts: u8,
 ) -> Result<KnownKey> {
+    if pin_attempts == 0 {
+        return Err(Error::Invalid("choose between 1 and 255 failed password attempts"));
+    }
     let (alg, key) = if fw >= [5, 3, 0] {
         let (alg, is_default) = piv.mgmt_key_info()?;
         match (is_default, current) {
@@ -126,7 +163,7 @@ fn provision_card<D: SmartCard>(
         Err(Error::WrongPin { .. } | Error::PinBlocked) => return Err(not_default),
         r => r?,
     }
-    piv.set_pin_retries(piv::PIN_RETRIES, 1)?;
+    piv.set_pin_retries(pin_attempts, 1)?;
     match piv.unblock_pin(b"00000000", piv::DEFAULT_PIN) {
         Err(Error::WrongPin { .. } | Error::PinBlocked) => {}
         Ok(()) => return Err(Error::Invalid("the PUK could not be blocked")),
@@ -197,21 +234,35 @@ fn auth_card<D: SmartCard>(piv: &mut Piv<D>, u: &mut Unlocked, serial: u32) -> R
 }
 
 /// Seals the current vault for `serial` and writes it to the bank that is
-/// not `in_use` (SPEC §9.2). Returns the new revision and the bank written.
+/// not committed on the card (SPEC §9.2). Call inside the card transaction.
 fn write_card<D: SmartCard>(
     piv: &mut Piv<D>,
     u: &mut Unlocked,
     serial: u32,
-    in_use: Option<u8>,
-) -> Result<(u64, u8)> {
+    expected: Option<CommittedBank>,
+    synced_partner: Option<u32>,
+) -> Result<CommittedBank> {
+    if u.read_only {
+        return Err(Error::Unsupported("vault was written by a newer version"));
+    }
+    let previous = check_committed(piv, expected)?;
     auth_card(piv, u, serial)?;
     let single = u.vault.settings.single_bank;
-    let target = match (single, in_use) {
+    let target = match (single, previous.as_ref().map(|b| b.bank)) {
         (true, _) | (false, None) => 0,
         (false, Some(b)) => 1 - b,
     };
     let seen = store::read_bank_header(piv, target)?.map_or(0, |h| h.revision);
-    let revision = u.revision.max(seen) + 1;
+    let committed_rev = previous.as_ref().map_or(0, |b| b.header.revision);
+    let revision = u.revision.max(committed_rev).max(seen).checked_add(1)
+        .ok_or(Error::Invalid("vault revision exhausted"))?;
+    // The sync UI compares against this card's revision, not a peer's
+    // independently advancing bank revision.
+    for key in &mut u.vault.known_keys {
+        if key.serial == serial || Some(key.serial) == synced_partner {
+            key.last_synced_rev = revision;
+        }
+    }
     let kk = u
         .vault
         .known_keys
@@ -219,35 +270,45 @@ fn write_card<D: SmartCard>(
         .find(|k| k.serial == serial)
         .unwrap();
     let card_pub = crypto::parse_pubkey(&kk.piv_pubkey)?;
-    let mut body = codec::encode_vault(&u.vault);
-    let mut pt = payload::pack(&body, true);
-    body.zeroize();
+    let pt = payload::pack_vault(&u.vault, true)?;
     let sp = SealParams {
         single_bank: single,
         uuid: u.uuid,
         revision,
+        kdf_id: u.kdf_id,
         salt: u.salt,
         card_pub: &card_pub,
         card_serial: serial,
         p: u.p.as_slice(),
     };
-    let image = container::seal_image(&sp, &pt);
-    pt.zeroize();
-    store::write(piv, &image?, target)?;
+    let image = container::seal_image(&sp, &pt)?;
+    let written = match store::write(piv, &image, target) {
+        Err(e @ Error::Capacity { .. }) => {
+            // Only retry a physical write that can overlap the live image.
+            // The original image was read under the same card transaction.
+            if let Some(old) = previous.as_ref().filter(|old| single || old.header.single_bank) {
+                store::write(piv, &old.image, old.bank)?;
+            }
+            return Err(e);
+        }
+        result => result?,
+    };
     if !u.on_card.contains(&serial) {
         u.on_card.push(serial);
     }
-    if let Some(k) = u.vault.known_keys.iter_mut().find(|k| k.serial == serial) {
-        k.last_synced_rev = revision;
-    }
-    Ok((revision, target))
+    Ok(CommittedBank { bank: target, revision, digest: written.digest })
 }
 
 /// Saves to the card the session was opened on.
-fn write_primary<C: SmartCard>(piv: &mut Piv<C>, u: &mut Unlocked, serial: u32) -> Result<()> {
-    let (rev, bank) = write_card(piv, u, serial, u.active_bank)?;
-    u.revision = rev;
-    u.active_bank = Some(bank);
+fn write_primary<C: SmartCard>(
+    piv: &mut Piv<C>,
+    u: &mut Unlocked,
+    serial: u32,
+    synced_partner: Option<u32>,
+) -> Result<()> {
+    let committed = write_card(piv, u, serial, u.committed, synced_partner)?;
+    u.revision = committed.revision;
+    u.committed = Some(committed);
     Ok(())
 }
 
@@ -289,25 +350,37 @@ impl<C: SmartCard> Session<C> {
 
     /// Creates a new vault on a fresh card (SPEC §8).
     pub fn provision(card: C, pass: &[u8], opts: &ProvisionOptions) -> Result<Self> {
+        Self::provision_with_bank_mode(card, pass, opts, false)
+    }
+
+    pub fn provision_with_bank_mode(
+        card: C, pass: &[u8], opts: &ProvisionOptions, single_bank: bool,
+    ) -> Result<Self> {
+        Self::provision_with_kdf(card, pass, opts, single_bank, crypto::KDF_CURRENT)
+    }
+
+    fn provision_with_kdf(
+        card: C, pass: &[u8], opts: &ProvisionOptions, single_bank: bool, kdf_id: u8,
+    ) -> Result<Self> {
         let mut s = Self::open(card)?;
         let now = (s.clock)();
         let salt = crypto::random_bytes()?;
-        let p = crypto::derive_passphrase_key(pass, &salt);
+        let p = crypto::derive_passphrase_key(kdf_id, pass, &salt)?;
         let kk = provision_card(
             &mut s.piv,
-            s.serial,
-            s.firmware,
+            (s.serial, s.firmware),
             &opts.label,
             opts.current_mgmt_key.as_deref(),
             p.as_slice(),
             now,
+            opts.pin_attempts,
         )?;
         let vault = Vault {
             vault_secret: crypto::random_bytes()?,
             created_at: now,
             head: crypto::random_bytes()?,
             ancestors: Vec::new(),
-            settings: Settings::default(),
+            settings: Settings { single_bank, ..Settings::default() },
             entries: Vec::new(),
             known_keys: vec![kk],
             extra: Vec::new(),
@@ -315,10 +388,11 @@ impl<C: SmartCard> Session<C> {
         s.state = Some(Unlocked {
             vault,
             p,
+            kdf_id,
             salt,
             uuid: crypto::random_bytes()?,
             revision: 0,
-            active_bank: None,
+            committed: None,
             read_only: false,
             on_card: Vec::new(),
         });
@@ -331,8 +405,22 @@ impl<C: SmartCard> Session<C> {
 
     /// PIN tries left on this card before it blocks. Costs no try.
     pub fn pin_tries_left(&mut self) -> Result<u8> {
-        let r = self.piv.select().and_then(|_| self.piv.pin_tries_left());
+        self.pin_attempts().map(|(left, _)| left)
+    }
+
+    /// Remaining attempts and the configured maximum if the card reports it.
+    pub fn pin_attempts(&mut self) -> Result<(u8, Option<u8>)> {
+        let r = self.piv.select().and_then(|_| self.piv.pin_attempts());
         self.guard(r)
+    }
+
+    /// Clears decrypted state and resets PIV on the selected physical card.
+    pub fn reset_piv(&mut self, expected_serial: u32) -> Result<()> {
+        if self.serial != expected_serial {
+            return Err(Error::Invalid("the connected YubiKey's serial does not match"));
+        }
+        self.state = None;
+        self.piv.reset_application(expected_serial)
     }
 
     /// Encrypted `.99p` export to every known YubiKey and, optionally, a new
@@ -344,6 +432,7 @@ impl<C: SmartCard> Session<C> {
                 vault: &u.vault,
                 uuid: u.uuid,
                 revision: u.revision,
+                kdf_id: u.kdf_id,
                 salt: u.salt,
                 p: u.p.as_slice(),
             },
@@ -413,15 +502,16 @@ impl<C: SmartCard> Session<C> {
         self.lock();
         self.piv.select()?;
         let l = store::load(&mut self.piv)?;
-        let p = crypto::derive_passphrase_key(pass, &l.header.salt);
+        let p = crypto::derive_passphrase_key(l.header.kdf_id, pass, &l.header.salt)?;
         let (vault, read_only) = decrypt_loaded(&mut self.piv, &l, p.as_slice())?;
         self.state = Some(Unlocked {
             vault,
             p,
+            kdf_id: l.header.kdf_id,
             salt: l.header.salt,
             uuid: l.header.uuid,
             revision: l.header.revision,
-            active_bank: Some(l.bank),
+            committed: Some(CommittedBank::loaded(&l)),
             read_only,
             on_card: vec![self.serial],
         });
@@ -479,13 +569,7 @@ impl<C: SmartCard> Session<C> {
         let r = self.save();
         if r.is_err() {
             if let Some(u) = self.state.as_mut() {
-                let single = u.vault.settings.single_bank || backup.settings.single_bank;
                 u.vault = backup;
-                // Single-bank: a save that ran out of NVM midway has already
-                // overwritten part of the only copy, so put the previous vault back.
-                if single && matches!(r, Err(Error::Capacity { .. })) {
-                    self.save()?;
-                }
             }
         }
         r
@@ -541,13 +625,19 @@ impl<C: SmartCard> Session<C> {
         self.mutate(|v, _| v.settings = settings)
     }
 
+    pub fn set_single_bank(&mut self, single_bank: bool) -> Result<()> {
+        let mut settings = self.vault()?.settings.clone();
+        if settings.single_bank == single_bank {
+            return Ok(());
+        }
+        settings.single_bank = single_bank;
+        self.update_settings(settings)
+    }
+
     pub fn capacity(&self) -> Result<Capacity> {
         let u = self.unlocked()?;
-        let mut body = codec::encode_vault(&u.vault);
-        let mut pt = payload::pack(&body, true);
-        body.zeroize();
-        let used = pt.len() + 16;
-        pt.zeroize();
+        let body = zeroize::Zeroizing::new(codec::encode_vault(&u.vault));
+        let used = zeroize::Zeroizing::new(payload::pack(&body, true)?).len() + 16;
         let single = u.vault.settings.single_bank;
         Ok(Capacity {
             used,
@@ -580,7 +670,7 @@ impl<C: SmartCard> Session<C> {
         self.bump()?;
         let serial = self.serial;
         let u = self.state.as_mut().ok_or(Error::Locked)?;
-        write_primary(&mut self.piv, u, serial)
+        write_primary(&mut self.piv, u, serial, None)
     }
 
     /// Provisions `backup` and copies the vault to it (SPEC §9.4). The backup
@@ -591,6 +681,16 @@ impl<C: SmartCard> Session<C> {
         label: &str,
         current_mgmt_key: Option<&[u8]>,
     ) -> Result<()> {
+        self.clone_to_with_pin_attempts(backup, label, current_mgmt_key, piv::PIN_RETRIES)
+    }
+
+    pub fn clone_to_with_pin_attempts<D: SmartCard>(
+        &mut self,
+        backup: D,
+        label: &str,
+        current_mgmt_key: Option<&[u8]>,
+        pin_attempts: u8,
+    ) -> Result<()> {
         let now = (self.clock)();
         let mut bp = Piv::new(backup);
         let (serial, fw) = identify(&mut bp)?;
@@ -598,18 +698,23 @@ impl<C: SmartCard> Session<C> {
             return Err(Error::Invalid("this YubiKey is already a clone; use sync"));
         }
         let u = self.state.as_mut().ok_or(Error::Locked)?;
-        let kk = provision_card(&mut bp, serial, fw, label, current_mgmt_key, u.p.as_slice(), now)?;
+        if u.read_only {
+            return Err(Error::Unsupported("vault was written by a newer version"));
+        }
+        check_committed(&mut self.piv, u.committed)?;
+        check_committed(&mut bp, None)?;
+        let kk = provision_card(&mut bp, (serial, fw), label, current_mgmt_key, u.p.as_slice(), now, pin_attempts)?;
         u.vault.known_keys.push(kk);
         self.bump()?;
         let u = self.state.as_mut().ok_or(Error::Locked)?;
-        let r = write_card(&mut bp, u, serial, None)
-            .and_then(|(_, bank)| write_card(&mut bp, u, serial, Some(bank)));
+        let r = write_card(&mut bp, u, serial, None, None)
+            .and_then(|bank| write_card(&mut bp, u, serial, Some(bank), None));
         if let Err(e) = r {
             u.vault.known_keys.retain(|k| k.serial != serial);
             return Err(e);
         }
         // Same head as the backup, so the two cards start in sync.
-        let r = write_primary(&mut self.piv, u, self.serial);
+        let r = write_primary(&mut self.piv, u, self.serial, Some(serial));
         self.guard(r)
     }
 
@@ -628,29 +733,36 @@ impl<C: SmartCard> Session<C> {
         if l.header.uuid != u.uuid {
             return Err(Error::Invalid("this YubiKey holds a different vault"));
         }
-        if l.header.salt != u.salt {
+        if l.header.salt != u.salt || l.header.kdf_id != u.kdf_id {
             return Err(Error::Invalid("the passphrase differs on this YubiKey"));
         }
-        let (theirs, _) = decrypt_loaded(&mut op, &l, u.p.as_slice())?;
+        if u.read_only {
+            return Err(Error::Unsupported("vault was written by a newer version"));
+        }
+        check_committed(&mut self.piv, u.committed)?;
+        let (theirs, read_only) = decrypt_loaded(&mut op, &l, u.p.as_slice())?;
+        if read_only {
+            return Err(Error::Unsupported("backup was written by a newer version"));
+        }
         let rel = merge::relation(&u.vault, &theirs);
         match rel {
             Relation::InSync => {}
             Relation::TheyAreStale => {
-                write_card(&mut op, u, serial, Some(l.bank))?;
+                write_card(&mut op, u, serial, Some(CommittedBank::loaded(&l)), None)?;
             }
             Relation::WeAreStale => {
                 u.vault = theirs;
                 if !u.on_card.contains(&serial) {
                     u.on_card.push(serial);
                 }
-                write_primary(&mut self.piv, u, self.serial)?;
+                write_primary(&mut self.piv, u, self.serial, Some(serial))?;
             }
             Relation::Diverged => {
                 u.vault = merge::merge(&u.vault, &theirs);
                 self.bump()?;
                 let u = self.state.as_mut().unwrap();
-                write_card(&mut op, u, serial, Some(l.bank))?;
-                write_primary(&mut self.piv, u, self.serial)?;
+                write_card(&mut op, u, serial, Some(CommittedBank::loaded(&l)), None)?;
+                write_primary(&mut self.piv, u, self.serial, Some(serial))?;
             }
         }
         // Revisions differ per card; record the other key as current in this
@@ -661,5 +773,47 @@ impl<C: SmartCard> Session<C> {
             k.last_synced_rev = rev;
         }
         Ok(rel)
+    }
+}
+
+#[cfg(all(test, feature = "mock"))]
+mod kdf_tests {
+    use super::*;
+    use crate::mock::MockYubiKey;
+    use crate::model::{EntryKind, Field, FieldKind};
+
+    #[test]
+    fn recovery_migrates_legacy_vault_to_new_kdf_and_passphrase() {
+        let old_pass = b"old synthetic passphrase";
+        let new_pass = b"new synthetic passphrase";
+        let opts = ProvisionOptions::default();
+        let mut legacy = Session::provision_with_kdf(
+            MockYubiKey::new(9010), old_pass, &opts, false, crypto::KDF_HKDF,
+        ).unwrap();
+        let mut item = Entry::new(EntryKind::Login, "Example").unwrap();
+        item.hosts.push("example.com".into());
+        item.fields.push(Field::new(FieldKind::Password, b"synthetic password"));
+        let id = legacy.upsert(item).unwrap();
+
+        let mut legacy = Session::open(legacy.into_card()).unwrap();
+        legacy.unlock(old_pass).unwrap();
+        let (file, key) = legacy.export_backup(true).unwrap();
+        assert_eq!(file[32], crypto::KDF_HKDF);
+        let key = zeroize::Zeroizing::new(key.unwrap());
+        let imported = crate::backup::open_with_recovery_key(&file, old_pass, &key).unwrap();
+
+        let mut fresh = Session::provision(MockYubiKey::new(9011), new_pass, &opts).unwrap();
+        fresh.import_merge(&imported).unwrap();
+        let (file, key) = fresh.export_backup(true).unwrap();
+        assert_eq!(file[32], crypto::KDF_ARGON2ID);
+        let key = zeroize::Zeroizing::new(key.unwrap());
+        let recovered = crate::backup::open_with_recovery_key(&file, new_pass, &key).unwrap();
+        assert_eq!(recovered.entries.len(), 1);
+        assert_eq!(recovered.entries[0].id, id);
+
+        let mut fresh = Session::open(fresh.into_card()).unwrap();
+        fresh.unlock(new_pass).unwrap();
+        assert_eq!(fresh.entry(id).unwrap().unwrap().hosts, ["example.com"]);
+        assert_eq!(fresh.vault().unwrap().known_keys[0].serial, 9011);
     }
 }

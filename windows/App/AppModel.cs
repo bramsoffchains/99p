@@ -9,7 +9,7 @@ using NinetyNine.VaultKit.Bridge;
 
 namespace NinetyNine.App;
 
-public enum Screen { NoCard, Setup, Locked, Unlocked }
+public enum Screen { NoCard, Setup, Locked, Unlocked, ResettingPiv }
 
 public abstract record Route
 {
@@ -36,8 +36,7 @@ public sealed class AppModel
     public bool TouchPrompt { get; private set; }
     public string? Error { get; set; }
     public string? Toast { get; private set; }
-    public int? PinTriesLeft { get; private set; }
-    public const int ShowTriesBelow = 245;
+    public PasswordAttempts? PasswordAttempts { get; private set; }
     /// A browser request waiting for the user to pick an entry.
     public FillRequest? Fill { get; private set; }
     public List<EntryInfo> FillMatches { get; private set; } = new();
@@ -101,7 +100,9 @@ public sealed class AppModel
 
     bool refreshing;
 
-    public async Task RefreshCards()
+    public CardInfo? CurrentCard => Screen == Screen.Setup ? SetupCard : Cards.FirstOrDefault(c => c.Id == session?.Reader);
+
+    public async Task RefreshCards(CardInfo? preferred = null)
     {
         if (refreshing) return;
         refreshing = true;
@@ -110,7 +111,8 @@ public sealed class AppModel
             Cards = await vault.Run(() => { try { return Vault.ListCards(); } catch { return new List<CardInfo>(); } });
             if (session is { } s && Cards.Any(c => c.Id == s.Reader)) return;
             CloseSession();
-            if (Cards.FirstOrDefault(c => c.HasVault) is { } card) Open(card);
+            if (preferred != null && Cards.FirstOrDefault(c => c.Serial == preferred.Serial) is { } resetCard) Open(resetCard);
+            else if (Cards.FirstOrDefault(c => c.HasVault) is { } card) Open(card);
             else if (Cards.FirstOrDefault() is { } empty)
             {
                 SetupCard = empty;
@@ -136,7 +138,7 @@ public sealed class AppModel
             var s = Session.Open(card.Id);
             Attach(s);
             SetScreen(Screen.Locked);
-            _ = RefreshPinTries();
+            _ = RefreshPasswordAttempts();
         }
         catch (Exception e) { Show(e); }
     }
@@ -152,13 +154,14 @@ public sealed class AppModel
     {
         if (session is not { } s) return;
         session = null;
-        PinTriesLeft = null;
+        PasswordAttempts = null;
         Entries = new();
         vault.Post(s.Close);
     }
 
     public void CardRemoved()
     {
+        if (Screen == Screen.ResettingPiv) return;
         // The FFI already locked and wiped the session.
         CancelFill(null, notify: true);
         Icons = new();
@@ -171,6 +174,42 @@ public sealed class AppModel
         CloseSession();
         if (Screen == Screen.Unlocked) SetScreen(Screen.Locked);
         _ = RefreshCards();
+        Notify(true);
+    }
+
+    public async void ResetPiv(CardInfo card)
+    {
+        if (Busy || CurrentCard != card)
+        {
+            Error = "The selected YubiKey changed. Check the connected key and try again.";
+            Notify();
+            return;
+        }
+        var active = session;
+        Busy = true;
+        Lock();
+        Error = null;
+        SetScreen(Screen.ResettingPiv);
+        Exception? failure = null;
+        try
+        {
+            await vault.Run(() =>
+            {
+                if (active != null) active.ResetPiv(card.Serial);
+                else
+                {
+                    var temporary = Session.Open(card.Id);
+                    try { temporary.ResetPiv(card.Serial); }
+                    finally { temporary.Close(); }
+                }
+            });
+        }
+        catch (Exception e) { failure = e; }
+        CloseSession();
+        await RefreshCards(card);
+        Busy = false;
+        if (failure != null) Show(failure);
+        else Flash("YubiKey PIV reset complete");
         Notify(true);
     }
 
@@ -189,51 +228,75 @@ public sealed class AppModel
             Route = Fill?.Mode == FillRequest.Kind.Signup ? new Route.Edit(null, EntryKind.Login) : new Route.List();
             SetScreen(Screen.Unlocked);
             Touch();
+            await RefreshPasswordAttempts();
             await Reload();
         }
         catch (Exception e)
         {
             Show(e);
-            await RefreshPinTries();
-            if (e is VaultException { IsWrongPin: true })
-            {
-                // The count only shows after 10 wrong tries (of 255).
-                Error = PinTriesLeft is { } n && n <= ShowTriesBelow
-                    ? $"Wrong master password. {n} {(n == 1 ? "try" : "tries")} left before this YubiKey blocks."
-                    : "Wrong master password.";
-            }
+            await RefreshPasswordAttempts();
         }
         Busy = false;
         TouchPrompt = false;
         Notify(true);
     }
 
-    public async Task RefreshPinTries()
+    public async Task RefreshPasswordAttempts()
     {
-        if (session is not { } s) { PinTriesLeft = null; return; }
-        try { PinTriesLeft = await vault.Run(s.PinTriesLeft); } catch { PinTriesLeft = null; }
+        if (session is not { } s) return;
+        PasswordAttempts? attempts;
+        try { attempts = await vault.Run(s.ReadPasswordAttempts); } catch { attempts = null; }
+        if (!ReferenceEquals(session, s)) return;
+        PasswordAttempts = attempts;
         Notify();
     }
 
-    public async void Provision(CardInfo card, string passphrase, string label)
+    public async void Provision(CardInfo card, string passphrase, string label, bool singleBank, byte pinAttempts)
     {
         Busy = true;
         Error = null;
         Notify();
         try
         {
-            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label));
+            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label, singleBank, pinAttempts));
             CloseSession();
             Attach(s);
             Cards = await vault.Run(Vault.ListCards);
             Route = new Route.List();
             SetScreen(Screen.Unlocked);
             Touch();
+            await RefreshPasswordAttempts();
             await Reload();
         }
         catch (Exception e) { Show(e); }
         Busy = false;
         Notify(true);
+    }
+
+    public async void SetSingleBank(bool singleBank)
+    {
+        if (session is not { } s || Screen != Screen.Unlocked || Busy) return;
+        Busy = true;
+        Error = null;
+        Touch();
+        Notify();
+        try
+        {
+            var updated = await vault.Run(() =>
+            {
+                s.SetSingleBank(singleBank);
+                return s.Capacity();
+            });
+            if (session != s || Screen != Screen.Unlocked) return;
+            Capacity = updated;
+            Flash(singleBank ? "Single-bank storage enabled" : "A/B storage enabled");
+        }
+        catch (VaultException e) when (!singleBank && e.Code == P99Status.Capacity)
+        {
+            Error = "The vault could not fit in A/B mode.";
+        }
+        catch (Exception e) { Show(e); }
+        finally { Busy = false; Notify(); }
     }
 
     public void Lock()
@@ -281,7 +344,8 @@ public sealed class AppModel
             });
             Entries = list;
             // Identities fit any site, so an identity fill lists them all.
-            FillMatches = identity ? list.Where(e => e.Kind == EntryKind.Identity).ToList() : matches;
+            FillMatches = Fill is { } request
+                ? (identity || request.Site.HasExplicitPort ? list : matches).Where(e => AllowsFill(e, request)).ToList() : new();
             Capacity = cap;
             Icons = icons;
         }
@@ -355,7 +419,8 @@ public sealed class AppModel
                     reply(new FillReply.Identity(IdentityFields(draft.Fields.Select(f => (f.Kind, (string?)f.Value)))));
                     EndFill();
                 }
-                else if (req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup)
+                else if ((req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup) && draft.Kind == EntryKind.Login &&
+                         req.Site.Matches(draft.Hosts, draft.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin).Select(f => f.Value)))
                 {
                     reply(new FillReply.Fill(Value(FieldKind.Username), Value(FieldKind.Password), null));
                     EndFill();
@@ -404,7 +469,8 @@ public sealed class AppModel
         FillMatches = new();
         // Picked in the field dropdown: fill that login (if it really is one
         // of this site's logins) or identity without the panel.
-        if (request.EntryId is { } id && request.Mode is FillRequest.Kind.Login or FillRequest.Kind.Identity && Screen == Screen.Unlocked)
+        if (request.EntryId is { } id && request.Mode is (FillRequest.Kind.Login or FillRequest.Kind.Username or FillRequest.Kind.Identity)
+            && Screen == Screen.Unlocked)
         {
             _ = PickDirect(request, id);
             return;
@@ -420,7 +486,7 @@ public sealed class AppModel
 
     async Task PickDirect(FillRequest request, string id)
     {
-        var picks = request.Mode == FillRequest.Kind.Identity ? await Identities() : await MatchingLogins(request.Host);
+        var picks = request.Mode == FillRequest.Kind.Identity ? await Identities() : await MatchingLogins(request.Site);
         if (Fill?.ReqId != request.ReqId) return;
         if (picks.FirstOrDefault(e => e.Id == id) is { } e) CompleteFill(e);
         else
@@ -433,12 +499,16 @@ public sealed class AppModel
     }
 
     /// The logins for `host`, best match first (toolbar dot, field dropdown).
-    public async Task<List<EntryInfo>> MatchingLogins(string host)
+    public async Task<List<EntryInfo>> MatchingLogins(BrowserSite site)
     {
         if (Screen != Screen.Unlocked || session is not { } s) return new();
-        try { return (await vault.Run(() => s.Entries(host))).Where(e => e.Kind == EntryKind.Login).ToList(); }
+        try { return (await vault.Run(() => s.Entries(site.HasExplicitPort ? null : site.Host))).Where(e => MatchesLogin(e, site)).ToList(); }
         catch { return new(); }
     }
+
+    static bool MatchesLogin(EntryInfo entry, BrowserSite site) =>
+        entry.Kind == EntryKind.Login && site.Matches(entry.Hosts,
+            entry.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin).Select(f => f.Value).OfType<string>());
 
     public async Task<List<EntryInfo>> Identities()
     {
@@ -466,16 +536,23 @@ public sealed class AppModel
         Notify(true);
     }
 
+    static bool AllowsFill(EntryInfo entry, FillRequest request) =>
+        request.Mode == FillRequest.Kind.Identity ? entry.Kind == EntryKind.Identity :
+        MatchesLogin(entry, request.Site)
+            && (request.Mode != FillRequest.Kind.Totp || entry.HasTotp);
+
     /// Sends the chosen entry's credentials to the page and closes the panel.
     public async void CompleteFill(EntryInfo e)
     {
-        if (Fill is not { } req || fillReply is not { } reply) return;
+        if (Fill is not { } req || fillReply is not { } reply || !AllowsFill(e, req)) return;
         Fill = null;
         fillReply = null;
         if (req.Mode == FillRequest.Kind.Identity)
             reply(new FillReply.Identity(IdentityFields(e.Fields.Select(f => (f.Kind, f.Value)))));
         else if (req.Mode == FillRequest.Kind.Totp)
             reply(new FillReply.Fill(null, null, (await Totp(e))?.Code));
+        else if (req.Mode == FillRequest.Kind.Username)
+            reply(new FillReply.Fill(e.Username, null, null));
         else
         {
             var pw = e.Fields.FindIndex(f => f.Kind == FieldKind.Password);
@@ -519,7 +596,7 @@ public sealed class AppModel
         catch { return new(); }
     }
 
-    public async Task<bool> CloneTo(CardInfo card, string label)
+    public async Task<bool> CloneTo(CardInfo card, string label, byte pinAttempts)
     {
         if (session is not { } s || Busy) return false;
         Touch();
@@ -528,7 +605,7 @@ public sealed class AppModel
         Notify();
         try
         {
-            await vault.Run(() => s.CloneTo(card.Id, label));
+            await vault.Run(() => s.CloneTo(card.Id, label, pinAttempts));
             await LoadKnownKeys();
             await Reload();
             Flash("Backup key ready");
@@ -619,7 +696,7 @@ public sealed class AppModel
         finally { Busy = false; Notify(); }
     }
 
-    public async Task<ImportResult?> ImportPlain(string path)
+    public async Task<ImportResult?> ImportFile(string path, string? bitwardenPassword = null)
     {
         if (session is not { } s || Busy) return null;
         Touch();
@@ -628,10 +705,14 @@ public sealed class AppModel
         Notify();
         try
         {
-            var data = await File.ReadAllBytesAsync(path);
+            var data = bitwardenPassword == null
+                ? await File.ReadAllBytesAsync(path)
+                : await ReadBitwardenExport(path);
             try
             {
-                var r = await vault.Run(() => s.ImportPlain(data));
+                var r = await vault.Run(() => bitwardenPassword == null
+                    ? s.ImportPlain(data)
+                    : s.ImportBitwarden(data, bitwardenPassword));
                 await Reload();
                 return r;
             }
@@ -639,6 +720,24 @@ public sealed class AppModel
         }
         catch (Exception e) { Show(e); return null; }
         finally { Busy = false; Notify(); }
+    }
+
+    static async Task<byte[]> ReadBitwardenExport(string path)
+    {
+        await using var file = File.OpenRead(path);
+        long size = file.Length;
+        if (size > 16 * 1024 * 1024) throw new InvalidDataException("Bitwarden JSON files must be at most 16 MiB.");
+        var data = new byte[(int)size];
+        try
+        {
+            await file.ReadExactlyAsync(data);
+            return data;
+        }
+        catch
+        {
+            Array.Clear(data);
+            throw;
+        }
     }
 
     /// The short confirmation at the bottom of the panel.

@@ -22,7 +22,7 @@ pub fn tick(secs: u32) {
 pub fn opts() -> ProvisionOptions {
     ProvisionOptions {
         label: "Primary".into(),
-        current_mgmt_key: None,
+        ..ProvisionOptions::default()
     }
 }
 

@@ -88,6 +88,7 @@ public sealed class PanelWindow : Window
         Screen.Setup when model.SetupCard is { } c => new SetupView(model, c),
         Screen.Setup => new NoCardView(model),
         Screen.Locked => new UnlockView(model),
+        Screen.ResettingPiv => new ResettingPivView(model),
         _ => model.Route switch
         {
             Route.Detail d when model.Entry(d.Id) is { } e => new DetailView(model, e),
@@ -120,7 +121,7 @@ public sealed class PanelWindow : Window
     /// Short while locked, full size once unlocked, like the macOS panel.
     void FitHeight()
     {
-        var h = model.Screen is Screen.Locked or Screen.NoCard ? 340 : 560;
+        var h = model.Screen is Screen.Locked or Screen.NoCard or Screen.ResettingPiv ? 355 : 560;
         if (Height == h) return;
         Height = h;
         if (IsVisible) Top = SystemParameters.WorkArea.Bottom - Height - 12;

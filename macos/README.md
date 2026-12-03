@@ -8,6 +8,11 @@ macos/build-app.sh                 # builds "macos/build/99passwords.app"
 open macos/build/99passwords.app
 ```
 
+To cross-build the Apple silicon app on a supported Intel Mac, run
+`macos/build-app.sh arm64`. The build verifies both the app and the native
+messaging helper are ARM64. CI uses the hosted Intel runner for the cross-build
+and runs Swift tests on the host.
+
 - Click the 99passwords icon in the menu bar to open the panel; right-click for Lock and Quit.
   The footer shows when the vault was last changed and how full the key is.
 - With a YubiKey 5 plugged in, "Set up this YubiKey" then "Create vault" provisions it (slot 0x82, new
@@ -25,3 +30,16 @@ open macos/build/99passwords.app
   sleep, screen lock, and YubiKey removal.
   Copied secrets are marked concealed and cleared after 30 s.
 - Tests of the Swift wrapper and the bridge server: `cargo build -p p99-ffi --release && scripts/swift-tests.sh`.
+
+## Vault storage
+
+Choose **A/B** or **Single bank** on the **Create your vault** screen, or
+unlock an existing vault and open **Settings → Vault storage**. Select the
+new mode and click **Change storage mode** to write the change.
+
+A/B is the default. It allows recovery from an interrupted save and holds
+up to 23 KiB of ciphertext. Single bank holds up to 47 KiB, subject to
+available key storage. An interrupted single-bank save can make the vault
+unreadable. Save an encrypted backup before changing modes and keep the
+YubiKey connected until the operation finishes. A vault that exceeds the
+A/B layout stays in single-bank mode if you request A/B.
