@@ -31,10 +31,13 @@ P99Status p99_list_cards(P99Buf *out_json);
 P99Status p99_open(const char *reader_id, P99Session **out);
 void      p99_close(P99Session *s);          /* locks + zeroizes + frees */
 
-/* New vault on a card without one (SPEC 8.1). Returns an unlocked session.
+/* New A/B vault on a card without one (SPEC 8.1). Returns an unlocked session.
  * label may be NULL. P99_ERR_MGMT_KEY: non-default management key. */
 P99Status p99_provision(const char *reader_id, const uint8_t *pass, size_t pass_len,
                         const char *label, P99Session **out);
+/* Same, with explicit storage mode (true = single bank, false = A/B). */
+P99Status p99_provision_with_bank_mode(const char *reader_id, const uint8_t *pass, size_t pass_len,
+                                       const char *label, _Bool single_bank, P99Session **out);
 
 /* Blocks until touch or timeout. passphrase: NFC-normalised UTF-8.
  * P99_ERR_WRONG_PIN: wrong passphrase (refused by the card, before the touch;
@@ -77,6 +80,8 @@ void p99_set_removal_callback(P99Session *s, P99RemovalFn fn, void *ctx);
 /* {"used":12288,"capacity":23552,"mode":"ab","revision":42,"updated_at":1764250000}
  * updated_at: unix seconds of the last change to the vault content. */
 P99Status p99_capacity(P99Session *s, P99Buf *out_json);
+/* Change the unlocked vault's storage mode on the card (SPEC 9.2). No touch. */
+P99Status p99_set_single_bank(P99Session *s, _Bool single_bank);
 
 /* Backup keys (SPEC 9.4). Every multi-APDU call holds one PC/SC transaction
  * on each card it uses.

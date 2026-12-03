@@ -1,11 +1,12 @@
 //! Crypto primitives, SPEC §5: P-256 ECDH, HKDF-SHA256 and ChaCha20-Poly1305.
 
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use hkdf::Hkdf;
 use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 use crate::secret::SecretBytes;
@@ -28,13 +29,37 @@ pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// `kdf_id` in bank headers and `.99p` files: `P = HKDF-SHA256(pass, salt)`,
-/// no stretching. The card's PIN counter limits guessing instead (SPEC §5.1).
-pub const KDF_ID: u8 = 2;
+/// Passphrase KDF IDs carried by the authenticated bank and export headers.
+pub const KDF_HKDF: u8 = 2;
+pub const KDF_ARGON2ID: u8 = 3;
+pub const KDF_CURRENT: u8 = KDF_ARGON2ID;
 
-/// `P = HKDF-SHA256(salt, ikm = pass, info = "99p/v1/pass")`, in locked memory.
-pub fn derive_passphrase_key(pass: &[u8], salt: &[u8; 16]) -> SecretBytes {
-    hkdf32(salt, &[pass], b"99p/v1/pass")
+pub(crate) fn check_kdf(id: u8) -> Result<()> {
+    match id {
+        KDF_HKDF | KDF_ARGON2ID => Ok(()),
+        _ => Err(Error::Unsupported("passphrase KDF")),
+    }
+}
+
+/// The KDF profile is fixed by its ID. Untrusted headers never set the cost.
+pub fn derive_passphrase_key(id: u8, pass: &[u8], salt: &[u8; 16]) -> Result<SecretBytes> {
+    check_kdf(id)?;
+    if id == KDF_HKDF {
+        return Ok(hkdf32(salt, &[pass], b"99p/v1/pass"));
+    }
+    const PARAMS: Params = match Params::new(65_536, 3, 4, Some(32)) {
+        Ok(params) => params,
+        Err(_) => panic!("invalid Argon2id profile"),
+    };
+    let blocks = PARAMS.block_count();
+    let mut memory = Zeroizing::new(Vec::new());
+    memory.try_reserve_exact(blocks).map_err(|_| Error::Invalid("insufficient memory for Argon2id"))?;
+    memory.resize(blocks, Block::default());
+    let mut key = SecretBytes::zeroed(32);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, PARAMS)
+        .hash_password_into_with_memory(pass, salt, key.as_mut_slice(), &mut memory[..])
+        .map_err(|_| Error::Invalid("Argon2id derivation failed"))?;
+    Ok(key)
 }
 
 /// The 8-character PIV PIN derived from `P` (SPEC §5.1): HKDF, then 6 bits

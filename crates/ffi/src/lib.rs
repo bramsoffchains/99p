@@ -276,6 +276,18 @@ pub unsafe extern "C" fn p99_provision(
     label: *const c_char,
     out: *mut *mut P99Session,
 ) -> P99Status {
+    unsafe { p99_provision_with_bank_mode(reader_id, pass, pass_len, label, false, out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_provision_with_bank_mode(
+    reader_id: *const c_char,
+    pass: *const u8,
+    pass_len: usize,
+    label: *const c_char,
+    single_bank: bool,
+    out: *mut *mut P99Session,
+) -> P99Status {
     guard(|| {
         let reader = unsafe { cstr(reader_id) }?;
         let label = if label.is_null() { "YubiKey" } else { unsafe { cstr(label) }? };
@@ -290,7 +302,7 @@ pub unsafe extern "C" fn p99_provision(
         let has_vault = Session::open(&mut card).and_then(|mut p| p.has_vault());
         let r = match has_vault {
             Ok(true) => Err(Error::Invalid("card already holds a vault")),
-            Ok(false) => Session::provision(card, pass, &opts),
+            Ok(false) => Session::provision_with_bank_mode(card, pass, &opts, single_bank),
             Err(e) => Err(e),
         };
         let mut session = r?;
@@ -562,6 +574,14 @@ pub unsafe extern "C" fn p99_capacity(s: *mut P99Session, out_json: *mut P99Buf)
         let updated = st.vault()?.updated_at();
         let mode = if c.single_bank { "single" } else { "ab" };
         put(out_json, format!("{{\"used\":{},\"capacity\":{},\"mode\":\"{mode}\",\"revision\":{},\"updated_at\":{updated}}}", c.used, c.capacity, c.revision).into_bytes())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_set_single_bank(s: *mut P99Session, single_bank: bool) -> P99Status {
+    guard(|| {
+        let mut st = unsafe { session(s) }?;
+        txn(&mut st, |s| s.set_single_bank(single_bank))
     })
 }
 

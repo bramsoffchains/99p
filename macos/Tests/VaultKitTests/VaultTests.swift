@@ -58,6 +58,19 @@ import Testing
         XCTAssertEqual(try Vault.passphrase(words: 6).split(separator: "-").count, 6)
     }
 
+    @Test func testStorageMode() throws {
+        let passphrase = "synthetic vault storage passphrase"
+        try Vault.enableMock(cards: 1, demo: false, touchMs: 0)
+        let reader = try Vault.listCards().last { $0.mock == true && !$0.has_vault }!.id
+        let s = try Session.provision(reader, passphrase: passphrase, label: "Example", singleBank: true)
+        defer { s.close() }
+        XCTAssertEqual(try s.capacity().mode, "single")
+        try s.setSingleBank(false)
+        s.lock()
+        try s.unlock(passphrase)
+        XCTAssertEqual(try s.capacity().mode, "ab")
+    }
+
     @Test func testBackupKeyAndExports() throws {
         let s = try unlocked()
         defer { s.close() }

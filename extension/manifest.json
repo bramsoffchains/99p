@@ -29,12 +29,11 @@
     "favicon"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "https://*/*"
   ],
   "content_scripts": [
     {
       "matches": [
-        "http://*/*",
         "https://*/*"
       ],
       "js": [
