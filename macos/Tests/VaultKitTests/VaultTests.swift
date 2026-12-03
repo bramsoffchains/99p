@@ -58,6 +58,19 @@ import Testing
         XCTAssertEqual(try Vault.passphrase(words: 6).split(separator: "-").count, 6)
     }
 
+    @Test func testStorageMode() throws {
+        let passphrase = "synthetic vault storage passphrase"
+        try Vault.enableMock(cards: 1, demo: false, touchMs: 0)
+        let reader = try Vault.listCards().last { $0.mock == true && !$0.has_vault }!.id
+        let s = try Session.provision(reader, passphrase: passphrase, label: "Example", singleBank: true)
+        defer { s.close() }
+        XCTAssertEqual(try s.capacity().mode, "single")
+        try s.setSingleBank(false)
+        s.lock()
+        try s.unlock(passphrase)
+        XCTAssertEqual(try s.capacity().mode, "ab")
+    }
+
     @Test func testBackupKeyAndExports() throws {
         let s = try unlocked()
         defer { s.close() }
@@ -82,5 +95,18 @@ import Testing
         let r = try s.importPlain(Data("name,url,username,password\nShop,https://shop.example,me,pw\n".utf8))
         XCTAssertEqual(r.imported, 1)
         try s.delete(id)
+    }
+
+    @Test func testBitwardenImportPreservesExportPasswordBytes() throws {
+        let s = try unlocked()
+        defer { s.close() }
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: source.appendingPathComponent("crates/core/tests/fixtures/bitwarden-pbkdf2.json"))
+        let result = try s.importBitwarden(data, exportPassword: "demo export cafe\u{301} ")
+        XCTAssertEqual(result.imported, 1)
+        let entries = try s.entries(host: "example.com")
+        XCTAssertTrue(entries.contains { $0.username == "alice@example.com" })
     }
 }

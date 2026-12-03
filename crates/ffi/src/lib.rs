@@ -276,6 +276,18 @@ pub unsafe extern "C" fn p99_provision(
     label: *const c_char,
     out: *mut *mut P99Session,
 ) -> P99Status {
+    unsafe { p99_provision_with_bank_mode(reader_id, pass, pass_len, label, false, out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_provision_with_bank_mode(
+    reader_id: *const c_char,
+    pass: *const u8,
+    pass_len: usize,
+    label: *const c_char,
+    single_bank: bool,
+    out: *mut *mut P99Session,
+) -> P99Status {
     guard(|| {
         let reader = unsafe { cstr(reader_id) }?;
         let label = if label.is_null() { "YubiKey" } else { unsafe { cstr(label) }? };
@@ -290,7 +302,7 @@ pub unsafe extern "C" fn p99_provision(
         let has_vault = Session::open(&mut card).and_then(|mut p| p.has_vault());
         let r = match has_vault {
             Ok(true) => Err(Error::Invalid("card already holds a vault")),
-            Ok(false) => Session::provision(card, pass, &opts),
+            Ok(false) => Session::provision_with_bank_mode(card, pass, &opts, single_bank),
             Err(e) => Err(e),
         };
         let mut session = r?;
@@ -366,7 +378,7 @@ fn is_secret(k: FieldKind) -> bool {
     use FieldKind::*;
     !matches!(
         k,
-        Username | CardHolder | CardExpiry | CustomText | FirstName | LastName | Email | Phone | Street | City | Postcode | Region | Country
+        Username | CardHolder | CardExpiry | CustomText | FirstName | LastName | Email | Phone | Street | City | Postcode | Region | Country | WebsiteOrigin
     )
 }
 
@@ -562,6 +574,14 @@ pub unsafe extern "C" fn p99_capacity(s: *mut P99Session, out_json: *mut P99Buf)
         let updated = st.vault()?.updated_at();
         let mode = if c.single_bank { "single" } else { "ab" };
         put(out_json, format!("{{\"used\":{},\"capacity\":{},\"mode\":\"{mode}\",\"revision\":{},\"updated_at\":{updated}}}", c.used, c.capacity, c.revision).into_bytes())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_set_single_bank(s: *mut P99Session, single_bank: bool) -> P99Status {
+    guard(|| {
+        let mut st = unsafe { session(s) }?;
+        txn(&mut st, |s| s.set_single_bank(single_bank))
     })
 }
 
@@ -779,23 +799,50 @@ pub unsafe extern "C" fn p99_import_plain(s: *mut P99Session, data: *const u8, l
         } else {
             interop::import_csv(text, p99_core::session::unix_now())?
         };
-        let n = imp.entries.len();
         let mut st = unsafe { session(s) }?;
-        if n > 0 {
-            txn(&mut st, |s| s.upsert_many(imp.entries))?;
-        }
-        let mut o = format!("{{\"imported\":{n},\"skipped\":[");
-        for (i, (line, why)) in imp.skipped.iter().enumerate() {
-            if i > 0 {
-                o.push(',');
-            }
-            o.push_str(&format!("{{\"line\":{line},\"reason\":"));
-            json::write_str(&mut o, why);
-            o.push('}');
-        }
-        o.push_str("]}");
-        put(out_json, o.into_bytes())
+        save_import(&mut st, imp, out_json)
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn p99_import_bitwarden(
+    s: *mut P99Session, data: *const u8, len: usize,
+    password: *const u8, password_len: usize, out_json: *mut P99Buf,
+) -> P99Status {
+    guard(|| {
+        if out_json.is_null() {
+            return Err(Error::Invalid("null out"));
+        }
+        unsafe { session(s) }?.vault()?;
+        let data = unsafe { bytes(data, len) }?;
+        let password = unsafe { bytes(password, password_len) }?;
+        let imp = p99_core::bitwarden::import(data, password).map_err(|e| match e {
+            Error::Decrypt => Error::Invalid("the Bitwarden export password is wrong or the file is corrupted"),
+            Error::Format(reason) | Error::Unsupported(reason) => Error::Invalid(reason),
+            e => e,
+        })?;
+        let mut st = unsafe { session(s) }?;
+        st.vault()?;
+        save_import(&mut st, imp, out_json)
+    })
+}
+
+fn save_import(st: &mut State, imp: p99_core::interop::Import, out_json: *mut P99Buf) -> Result<()> {
+    let n = imp.entries.len();
+    if n > 0 {
+        txn(st, |s| s.upsert_many(imp.entries))?;
+    }
+    let mut o = format!("{{\"imported\":{n},\"skipped\":[");
+    for (i, (line, why)) in imp.skipped.iter().enumerate() {
+        if i > 0 {
+            o.push(',');
+        }
+        o.push_str(&format!("{{\"line\":{line},\"reason\":"));
+        json::write_str(&mut o, why);
+        o.push('}');
+    }
+    o.push_str("]}");
+    put(out_json, o.into_bytes())
 }
 
 // ---------------------------------------------------------------- mock control

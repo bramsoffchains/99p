@@ -128,7 +128,7 @@ fn column(header: &str) -> Col {
 }
 
 /// A TOTP value from an `otpauth://` URI or a bare base32 secret.
-fn parse_totp(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn parse_totp(s: &str) -> Result<Vec<u8>> {
     if s.trim_start()
         .to_ascii_lowercase()
         .starts_with("otpauth://")
@@ -316,7 +316,7 @@ pub fn export_csv(entries: &[Entry]) -> (Zeroizing<String>, usize) {
 
 const FORMAT: &str = "99p-v1";
 
-const FIELD_NAMES: [(FieldKind, &str); 20] = [
+const FIELD_NAMES: [(FieldKind, &str); 21] = [
     (FieldKind::Username, "username"),
     (FieldKind::Password, "password"),
     (FieldKind::Totp, "totp"),
@@ -337,6 +337,7 @@ const FIELD_NAMES: [(FieldKind, &str); 20] = [
     (FieldKind::Postcode, "postcode"),
     (FieldKind::Region, "region"),
     (FieldKind::Country, "country"),
+    (FieldKind::WebsiteOrigin, "website_origin"),
 ];
 
 const KIND_NAMES: [(EntryKind, &str); 5] = [
@@ -558,7 +559,7 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-fn b64_decode(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn b64_decode(s: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut buf, mut bits) = (0u32, 0u32);
     for c in s.trim_end_matches('=').bytes() {
@@ -736,7 +737,8 @@ mod tests {
 
     #[test]
     fn json_is_lossless() {
-        let entries = sample();
+        let mut entries = sample();
+        entries[0].fields.push(text_field(FieldKind::WebsiteOrigin, "https://example.com:8443"));
         let text = export_json(&entries, 99);
         let back = import_json(&text).unwrap();
         assert!(back.skipped.is_empty());

@@ -13,6 +13,7 @@ var tests = new (string Name, Action Body)[]
 {
     ("vault over mock cards", VaultOverMocks),
     ("wrong passphrase and provisioning", WrongPinAndProvision),
+    ("password-protected Bitwarden import", BitwardenImport),
     ("generators", Generators),
     ("fill request parsing", FillRequestParsing),
     ("site names and favicons", SiteNamesAndFavicons),
@@ -110,8 +111,14 @@ static void WrongPinAndProvision()
     s.Unlock("correct horse battery staple"); // resets the counter
     s.Close();
 
-    var fresh = Session.Provision("mock:1", "Tr0ub4dor & 3", "Backup");
+    const string passphrase = "Tr0ub4dor & 3";
+    var fresh = Session.Provision("mock:1", passphrase, "Backup", singleBank: true);
     Assert(fresh.IsUnlocked && fresh.Entries().Count == 0, "new vault is empty and unlocked");
+    Assert(fresh.Capacity().Mode == "single", "new vault uses single-bank storage");
+    fresh.SetSingleBank(false);
+    fresh.Lock();
+    fresh.Unlock(passphrase);
+    Assert(fresh.Capacity().Mode == "ab", "updated storage mode survives unlock");
     fresh.Close();
     Assert(Vault.ListCards().Single(c => c.Id == "mock:1").HasVault, "provisioned card has a vault");
 }
@@ -125,14 +132,44 @@ static void Generators()
     Throws(P99Status.Invalid, () => Vault.Password(2, PasswordClass.Lower));
 }
 
+static void BitwardenImport()
+{
+    var s = Session.Open("mock:1");
+    try
+    {
+        s.Unlock("Tr0ub4dor & 3");
+        var data = File.ReadAllBytes(Path.Combine("crates", "core", "tests", "fixtures", "bitwarden-pbkdf2.json"));
+        var result = s.ImportBitwarden(data, "demo export cafe\u0301 ");
+        Assert(result.Imported == 1, "encrypted Bitwarden export imported");
+        Assert(s.Entries("example.com").Single().Username == "alice@example.com", "imported login");
+    }
+    finally { s.Close(); }
+}
+
 static JsonObject Obj(string json) => (JsonObject)JsonNode.Parse(json)!;
 
 static void FillRequestParsing()
 {
-    var ok = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"GitHub.com.","origin":"https://github.com","username":"","entry_id":"7"}"""));
+    var ok = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"https://github.com","username":"","entry_id":"7"}"""));
     Assert(ok is { Host: "github.com", Mode: FillRequest.Kind.Login, Username: null, EntryId: "7" }, "valid login request");
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"evil.example","origin":"https://github.com"}""")) == null, "host must match origin");
-    Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"file:///etc"}""")) == null, "http(s) only");
+    Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"file:///etc"}""")) == null, "HTTPS only");
+    foreach (var origin in new[] { "http://example.com", "https://example.com:443", "https://example.com:0",
+                                   "https://example.com:65536", "https://example.com.", "https://example.com/login" })
+    {
+        var msg = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"example.com"}""");
+        msg["origin"] = origin;
+        Assert(FillRequest.Parse(msg) == null, "canonical HTTPS origin required");
+    }
+    var firstStep = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"https://github.com:8443"}""");
+    var site = FillRequest.Parse(firstStep)?.Site;
+    Assert(site is { HasExplicitPort: true } && site.Matches([], ["https://github.com:8443"]), "exact HTTPS origin allowed");
+    Assert(!site!.Matches(["github.com"], ["https://github.com:8444"]), "default and different ports excluded");
+    Assert(!ok!.Site.Matches([], ["https://github.com:8443"]), "custom origin does not authorise port 443");
+    Assert(BrowserSite.FromWebsite("https://github.com:8443/login")?.Website == "https://github.com:8443", "saved origin");
+    Assert(BrowserSite.FromWebsite("http://github.com:8443") == null, "custom port requires HTTPS");
+    firstStep["mode"] = "identity";
+    Assert(FillRequest.Parse(firstStep) == null, "identity fills remain on the default port");
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"steal","host":"github.com","origin":"https://github.com"}""")) == null, "known modes only");
     var login = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"a.com","origin":"https://a.com","password":"x","entry_id":"7a"}"""));
     Assert(login is { Password: null, EntryId: null }, "password only for signup, numeric entry ids only");
@@ -141,7 +178,7 @@ static void FillRequestParsing()
 
     var req = ok!;
     var fill = new FillReply.Fill("alice", "pw", null).Message(req);
-    Assert(fill.ToJsonString() == """{"v":1,"req_id":"r1","type":"fill","host":"github.com","username":"alice","password":"pw"}""", fill.ToJsonString());
+    Assert(fill.ToJsonString() == """{"v":1,"req_id":"r1","origin":"https://github.com","type":"fill","host":"github.com","username":"alice","password":"pw"}""", fill.ToJsonString());
     var id = new FillReply.Identity(new() { ["email"] = "ada@example.com" }).Message(req);
     Assert(id["identity"]!["email"]!.GetValue<string>() == "ada@example.com", "identity reply");
     Assert(new FillReply.Cancel().Message(req)["type"]!.GetValue<string>() == "cancel", "cancel reply");
@@ -178,6 +215,11 @@ static void BridgeEndToEnd()
         conn.Send(Obj("""{"v":1,"type":"hello","ext_version":"1"}"""));
         var hello = conn.Receive()!;
         Assert(hello["type"]!.GetValue<string>() == "hello" && hello["locked"]!.GetValue<bool>() == false, "hello");
+
+        conn.Send(Obj("""{"v":1,"type":"open","req_id":"o1"}"""));
+        var opened = conn.Receive()!;
+        Assert(opened["type"]!.GetValue<string>() == "opened" && opened["req_id"]!.GetValue<string>() == "o1"
+            && opened.Count == 3, "open acknowledges without credentials");
 
         conn.Send(Obj("""{"v":1,"type":"has_match","req_id":"m1","host":"GitHub.com"}"""));
         var m = conn.Receive()!;
@@ -293,6 +335,7 @@ sealed class FakeApp : IBridgeDelegate
     public string? Cancelled;
     public string AppVersion => "test";
     public bool IsLocked => false;
+    public void OpenPanel(Action<bool> reply) => reply(true);
 
     public void Fill(FillRequest request, Action<FillReply> reply)
     {
@@ -302,9 +345,9 @@ sealed class FakeApp : IBridgeDelegate
 
     public void Cancel(string reqId) => Cancelled = reqId;
 
-    public void HasMatch(string host, Action<List<LoginSummary>, List<LoginSummary>, bool> reply)
+    public void HasMatch(BrowserSite site, Action<List<LoginSummary>, List<LoginSummary>, bool> reply)
     {
-        LastHost = host;
+        LastHost = site.Host;
         reply(new() { new("7", "GitHub", "octocat") }, new(), false);
     }
 

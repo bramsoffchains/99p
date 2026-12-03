@@ -160,6 +160,7 @@ struct SetupView: View {
     @Local private var pass = ""
     @Local private var confirm = ""
     @Local private var label = "My YubiKey"
+    @Local private var singleBank = false
 
     var ready: Bool { !pass.isEmpty && pass == confirm && !model.busy }
 
@@ -187,11 +188,12 @@ struct SetupView: View {
                     if !confirm.isEmpty && pass != confirm {
                         Text("The two master passwords don't match.").font(.system(size: 12)).foregroundStyle(.red)
                     }
+                    VaultStorageModePicker(singleBank: $singleBank).disabled(model.busy)
                 }
                 .padding(24)
             }
             Divider()
-            Button { model.provision(card, passphrase: pass, label: label) } label: {
+            Button { model.provision(card, passphrase: pass, label: label, singleBank: singleBank) } label: {
                 HStack(spacing: 8) {
                     if model.busy { ProgressView().controlSize(.small).tint(Brand.navy) }
                     Text("Create vault")

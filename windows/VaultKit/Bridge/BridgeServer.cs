@@ -17,6 +17,7 @@ public interface IBridgeDelegate
 {
     string AppVersion { get; }
     bool IsLocked { get; }
+    void OpenPanel(Action<bool> reply);
     /// Show the panel for `request` and call `reply` (Preview any number of
     /// times, then one final reply). For signup, save to the card before
     /// replying with Fill.
@@ -24,7 +25,7 @@ public interface IBridgeDelegate
     /// The extension gave up on a request (timeout or tab closed).
     void Cancel(string reqId);
     /// The logins for `host` and all identities (names only). None while locked.
-    void HasMatch(string host, Action<List<LoginSummary>, List<LoginSummary>, bool> reply);
+    void HasMatch(BrowserSite site, Action<List<LoginSummary>, List<LoginSummary>, bool> reply);
     /// A new password from the app's generator settings (works while locked).
     string? GeneratePassword();
 }
@@ -104,6 +105,19 @@ public sealed class BridgeServer
                         ["locked"] = d?.IsLocked ?? true,
                     });
                     break;
+                case "open":
+                    var openId = Msg.Str(msg, "req_id") ?? "";
+                    if (openId.Length == 0 || openId.Length > 64)
+                    {
+                        conn.Send(new JsonObject { ["v"] = 1, ["type"] = "error", ["code"] = "bad_request", ["req_id"] = openId });
+                        continue;
+                    }
+                    void OpenReply(bool shown) => conn.Send(shown
+                        ? new JsonObject { ["v"] = 1, ["type"] = "opened", ["req_id"] = openId }
+                        : new JsonObject { ["v"] = 1, ["type"] = "error", ["code"] = "unavailable", ["req_id"] = openId });
+                    if (d == null) OpenReply(false);
+                    else d.OpenPanel(OpenReply);
+                    break;
                 case "fill_request":
                     var req = FillRequest.Parse(msg);
                     if (req == null)
@@ -120,13 +134,12 @@ public sealed class BridgeServer
                     break;
                 case "has_match":
                     var reqId = Msg.Str(msg, "req_id") ?? "";
-                    var host = FillRequest.Normalise(Msg.Str(msg, "host") ?? "");
-                    if (d == null || host.Length == 0 || host.Length > 253)
+                    if (d == null || BrowserSite.FromMessage(msg, legacyHost: true) is not { } site)
                     {
-                        conn.Send(HasMatch(reqId, new(), new(), true));
+                        conn.Send(HasMatch(reqId, null, new(), new(), true));
                         continue;
                     }
-                    d.HasMatch(host, (logins, ids, locked) => conn.Send(HasMatch(reqId, logins, ids, locked)));
+                    d.HasMatch(site, (logins, ids, locked) => conn.Send(HasMatch(reqId, site.Origin, logins, ids, locked)));
                     break;
                 case "generate":
                     var gid = Msg.Str(msg, "req_id") ?? "";
@@ -145,13 +158,13 @@ public sealed class BridgeServer
         }
     }
 
-    static JsonObject HasMatch(string reqId, List<LoginSummary> logins, List<LoginSummary> identities, bool locked)
+    static JsonObject HasMatch(string reqId, string? origin, List<LoginSummary> logins, List<LoginSummary> identities, bool locked)
     {
         var list = locked ? new() : logins.Take(20).ToList();
         var ids = locked ? new() : identities.Take(20).ToList();
         return new JsonObject
         {
-            ["v"] = 1, ["type"] = "has_match", ["req_id"] = reqId, ["match"] = list.Count > 0, ["locked"] = locked,
+            ["v"] = 1, ["type"] = "has_match", ["req_id"] = reqId, ["origin"] = origin, ["match"] = list.Count > 0, ["locked"] = locked,
             ["logins"] = new JsonArray(list.Select(l => (JsonNode)l.Message()).ToArray()),
             ["identities"] = new JsonArray(ids.Select(l => (JsonNode)new JsonObject { ["id"] = l.Id, ["name"] = l.Name }).ToArray()),
         };

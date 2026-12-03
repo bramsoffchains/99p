@@ -4,6 +4,54 @@ using System.Text.Json.Nodes;
 
 namespace NinetyNine.VaultKit.Bridge;
 
+public sealed class BrowserSite
+{
+    public string Host { get; }
+    public string Origin { get; }
+    public bool HasExplicitPort { get; }
+    public string Website => HasExplicitPort ? Origin : Host;
+
+    BrowserSite(string host, string origin, bool hasExplicitPort) =>
+        (Host, Origin, HasExplicitPort) = (host, origin, hasExplicitPort);
+
+    public static BrowserSite? Parse(string origin)
+    {
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var url) || url.Scheme != "https" ||
+            url.UserInfo.Length != 0 || url.Port < 1) return null;
+        var host = (url.HostNameType == UriHostNameType.IPv6 ? url.Host : url.IdnHost).ToLowerInvariant();
+        var port = url.IsDefaultPort ? "" : $":{url.Port}";
+        return host.Length is > 0 and <= 253 && !host.EndsWith('.') && origin == $"https://{host}{port}"
+            ? new BrowserSite(host, origin, !url.IsDefaultPort) : null;
+    }
+
+    internal static BrowserSite? FromMessage(JsonObject m, bool legacyHost = false)
+    {
+        if (Msg.Str(m, "host") is not { } host) return null;
+        var origin = Msg.Str(m, "origin");
+        if (legacyHost && !m.ContainsKey("origin"))
+        {
+            host = host.ToLowerInvariant().TrimEnd('.');
+            origin = $"https://{host}";
+        }
+        return origin != null && Parse(origin) is { } site && site.Host == host ? site : null;
+    }
+
+    public bool Matches(IEnumerable<string> hosts, IEnumerable<string> origins) =>
+        HasExplicitPort ? origins.Contains(Origin) : hosts.Contains(Host);
+
+    /// Website editor input may include a path. Only the HTTPS origin is saved.
+    public static BrowserSite? FromWebsite(string input)
+    {
+        var absolute = input.Contains("://") ? input : $"https://{input}";
+        if (!Uri.TryCreate(absolute, UriKind.Absolute, out var url) ||
+            (url.Scheme != "http" && url.Scheme != "https") || url.UserInfo.Length != 0) return null;
+        var host = url.HostNameType == UriHostNameType.IPv6 ? url.Host : url.IdnHost;
+        if (!url.IsDefaultPort)
+            return url.Scheme == "https" ? Parse($"https://{host.ToLowerInvariant()}:{url.Port}") : null;
+        return Parse($"https://{host.ToLowerInvariant().TrimEnd('.')}");
+    }
+}
+
 /// A validated `fill_request` from the extension.
 public sealed record FillRequest
 {
@@ -12,8 +60,9 @@ public sealed record FillRequest
     public required string ReqId { get; init; }
     public required Kind Mode { get; init; }
     /// Normalised host to show in "Fill into <host>?" and to match entries on.
-    public required string Host { get; init; }
-    public required string Origin { get; init; }
+    public required BrowserSite Site { get; init; }
+    public string Host => Site.Host;
+    public string Origin => Site.Origin;
     public string? Username { get; init; }
     /// 32×32 PNG (≤ 8 KiB) if the extension sent one and it checks out.
     public byte[]? FaviconPng { get; init; }
@@ -30,14 +79,11 @@ public sealed record FillRequest
         if (string.IsNullOrEmpty(reqId) || reqId.Length > 64) return null;
         Kind? mode = Msg.Str(m, "mode") switch
         {
-            "login" => Kind.Login, "signup" => Kind.Signup, "totp" => Kind.Totp, "identity" => Kind.Identity, _ => null,
+            "login" => Kind.Login, "signup" => Kind.Signup,
+            "totp" => Kind.Totp, "identity" => Kind.Identity, _ => null,
         };
-        var rawHost = Msg.Str(m, "host");
-        var origin = Msg.Str(m, "origin");
-        if (mode is null || rawHost is null || origin is null) return null;
-        if (!Uri.TryCreate(origin, UriKind.Absolute, out var url) || (url.Scheme != "https" && url.Scheme != "http")) return null;
-        var host = Normalise(rawHost);
-        if (host.Length == 0 || host != Normalise(url.Host)) return null;
+        if (mode is null || BrowserSite.FromMessage(m) is not { } site ||
+            (site.HasExplicitPort && mode == Kind.Identity)) return null;
 
         var username = Msg.Str(m, "username");
         var password = mode == Kind.Signup ? Msg.Str(m, "password") : null;
@@ -52,8 +98,7 @@ public sealed record FillRequest
         {
             ReqId = reqId,
             Mode = mode.Value,
-            Host = host,
-            Origin = origin,
+            Site = site,
             Username = string.IsNullOrEmpty(username) ? null : username,
             Password = !string.IsNullOrEmpty(password) && password.Length <= 1024 ? password : null,
             EntryId = !string.IsNullOrEmpty(entryId) && entryId.Length <= 20 && entryId.All(char.IsAsciiDigit) ? entryId : null,
@@ -78,8 +123,6 @@ public sealed record FillRequest
     }
 
     static string Capitalise(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
-
-    public static string Normalise(string host) => host.ToLowerInvariant().TrimEnd('.');
 
     /// PNG signature and a 32×32 IHDR (SPEC §10).
     public static bool IsFavicon(byte[] b)
@@ -115,7 +158,7 @@ public abstract record FillReply
 
     public JsonObject Message(FillRequest req)
     {
-        var m = new JsonObject { ["v"] = 1, ["req_id"] = req.ReqId };
+        var m = new JsonObject { ["v"] = 1, ["req_id"] = req.ReqId, ["origin"] = req.Origin };
         switch (this)
         {
             case Fill f:

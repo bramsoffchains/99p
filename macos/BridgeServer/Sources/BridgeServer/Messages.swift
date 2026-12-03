@@ -1,5 +1,55 @@
 import Foundation
 
+public struct BrowserSite: Equatable {
+    public let host: String
+    public let origin: String
+    public let hasExplicitPort: Bool
+    public var website: String { hasExplicitPort ? origin : host }
+
+    public init?(origin: String) {
+        guard let url = URLComponents(string: origin), url.scheme == "https",
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil, url.fragment == nil,
+              let host = url.encodedHost?.lowercased(), !host.isEmpty, host.count <= 253,
+              !host.hasSuffix("."),
+              origin == "https://\(host)\(url.port.map { ":\($0)" } ?? "")"
+        else { return nil }
+        if let port = url.port, !(1...65535).contains(port) || port == 443 { return nil }
+        self.host = host
+        self.origin = origin
+        self.hasExplicitPort = url.port != nil
+    }
+
+    static func fromMessage(_ msg: [String: Any], legacyHost: Bool = false) -> Self? {
+        guard let raw = msg["host"] as? String else { return nil }
+        if legacyHost && msg["origin"] == nil {
+            var host = raw.lowercased()
+            while host.hasSuffix(".") { host.removeLast() }
+            guard let site = Self(origin: "https://\(host)"), site.host == host else { return nil }
+            return site
+        }
+        guard let origin = msg["origin"] as? String, let site = Self(origin: origin), site.host == raw else { return nil }
+        return site
+    }
+
+    public func matches(hosts: [String], origins: [String]) -> Bool {
+        hasExplicitPort ? origins.contains(origin) : hosts.contains(host)
+    }
+
+    /// Website editor input may include a path. Only the HTTPS origin is saved.
+    public static func fromWebsite(_ input: String) -> Self? {
+        let absolute = input.contains("://") ? input : "https://\(input)"
+        guard let url = URLComponents(string: absolute), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.user == nil, url.password == nil,
+              let host = url.encodedHost?.lowercased(), !host.isEmpty
+        else { return nil }
+        if let port = url.port, port != (scheme == "https" ? 443 : 80) {
+            return scheme == "https" ? Self(origin: "https://\(host):\(port)") : nil
+        }
+        let legacyHost = host.hasSuffix(".") ? String(host.dropLast()) : host
+        return Self(origin: "https://\(legacyHost)")
+    }
+}
+
 /// A validated `fill_request` from the extension (SPEC §12.2).
 public struct FillRequest: Equatable {
     public enum Mode: String { case login, signup, totp, identity }
@@ -7,8 +57,9 @@ public struct FillRequest: Equatable {
     public let reqId: String
     public let mode: Mode
     /// Normalised host to show in "Fill into <host>?" and to match entries on.
-    public let host: String
-    public let origin: String
+    public let site: BrowserSite
+    public var host: String { site.host }
+    public var origin: String { site.origin }
     public let username: String?
     /// 32×32 PNG (≤ 8 KiB) if the extension sent one and it checks out.
     public let faviconPNG: Data?
@@ -24,16 +75,11 @@ public struct FillRequest: Equatable {
         guard (m["v"] as? Int) == 1, (m["type"] as? String) == "fill_request",
               let reqId = m["req_id"] as? String, !reqId.isEmpty, reqId.count <= 64,
               let mode = (m["mode"] as? String).flatMap(Mode.init(rawValue:)),
-              let rawHost = m["host"] as? String, let origin = m["origin"] as? String,
-              let url = URL(string: origin), ["https", "http"].contains(url.scheme ?? ""),
-              let originHost = url.host
+              let site = BrowserSite.fromMessage(m), !site.hasExplicitPort || mode != .identity
         else { return nil }
-        let host = FillRequest.normalise(rawHost)
-        guard !host.isEmpty, host == FillRequest.normalise(originHost) else { return nil }
         self.reqId = reqId
         self.mode = mode
-        self.host = host
-        self.origin = origin
+        self.site = site
         self.username = (m["username"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         self.password = mode == .signup ? (m["password"] as? String).flatMap { !$0.isEmpty && $0.count <= 1024 ? $0 : nil } : nil
         self.entryId = (m["entry_id"] as? String).flatMap {
@@ -59,12 +105,6 @@ public struct FillRequest: Equatable {
         }
         let main = labels.last!
         return main.prefix(1).uppercased() + main.dropFirst()
-    }
-
-    static func normalise(_ host: String) -> String {
-        var h = host.lowercased()
-        while h.hasSuffix(".") { h.removeLast() }
-        return h
     }
 
     /// PNG signature and a 32×32 IHDR (SPEC §10).
@@ -110,7 +150,7 @@ public enum FillReply {
     case error(code: String)
 
     func message(for req: FillRequest) -> [String: Any] {
-        var m: [String: Any] = ["v": 1, "req_id": req.reqId]
+        var m: [String: Any] = ["v": 1, "req_id": req.reqId, "origin": req.origin]
         switch self {
         case let .fill(username, password, totp):
             m["type"] = "fill"

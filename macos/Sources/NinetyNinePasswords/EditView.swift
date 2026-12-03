@@ -175,7 +175,7 @@ struct EditView: View {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("website").font(.system(size: 12)).foregroundStyle(Brand.label)
-                        TextField("example.com", text: $sites[i]).textFieldStyle(.plain).font(.system(size: 14))
+                        TextField("example.com or https://example.com:8443", text: $sites[i]).textFieldStyle(.plain).font(.system(size: 14))
                     }
                     if sites.count > 1 || !sites[i].isEmpty {
                         IconButton(systemName: "minus.circle", help: "Remove website") {
@@ -252,7 +252,7 @@ struct EditView: View {
             }
             if kind == EntryKind.login, let req = model.fill {
                 name = req.siteName
-                sites = [req.host]
+                sites = [req.site.website]
                 if let p = req.password, let i = rows.firstIndex(where: { $0.kind == FieldKind.password }) {
                     rows[i].value = p
                 }
@@ -264,9 +264,11 @@ struct EditView: View {
             return
         }
         name = e.name
-        sites = e.hosts.isEmpty ? [""] : e.hosts
+        sites = e.hosts + e.fields.compactMap { $0.kind == FieldKind.websiteOrigin ? $0.value : nil }
+        if sites.isEmpty { sites = [""] }
         var loadedRows: [Row] = []
         for (i, f) in e.fields.enumerated() {
+            if f.kind == FieldKind.websiteOrigin { continue }
             let v = f.secret ? (await model.reveal(e, field: i) ?? "") : (f.value ?? "")
             loadedRows.append(Row(kind: f.kind, label: f.label, value: v))
         }
@@ -277,10 +279,19 @@ struct EditView: View {
 
     func save() {
         var hostList: [String] = []
-        for h in sites.map(normaliseHost) where !h.isEmpty && !hostList.contains(h) { hostList.append(h) }
+        var origins: [String] = []
+        for value in sites.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !value.isEmpty {
+            guard let site = BrowserSite.fromWebsite(value) else {
+                model.flash("Enter a hostname or an HTTPS website with a valid port.")
+                return
+            }
+            if site.hasExplicitPort {
+                if !origins.contains(site.origin) { origins.append(site.origin) }
+            } else if !hostList.contains(site.host) { hostList.append(site.host) }
+        }
         let fields = rows.filter { !$0.value.isEmpty }.map {
             EntryDraft.Field(kind: $0.kind, label: $0.label, value: $0.value)
-        }
+        } + origins.map { EntryDraft.Field(kind: FieldKind.websiteOrigin, value: $0) }
         let draft = EntryDraft(id: entry?.id, kind: kind, name: finalName,
                                hosts: hostList, fields: fields)
         Task { _ = await model.save(draft) }
@@ -290,13 +301,6 @@ struct EditView: View {
 /// "26 Nov 2026 at 17:52" in the user's locale.
 func itemDate(_ t: UInt32) -> String {
     Date(timeIntervalSince1970: TimeInterval(t)).formatted(date: .abbreviated, time: .shortened)
-}
-
-/// "https://Github.com/login" -> "github.com".
-func normaliseHost(_ s: String) -> String {
-    var h = s.trimmingCharacters(in: .whitespaces).lowercased()
-    if let u = URL(string: h), let host = u.host { h = host }
-    return h.trimmingCharacters(in: CharacterSet(charactersIn: "./"))
 }
 
 /// The password row inside an item card: reveal, regenerate, generator options.
