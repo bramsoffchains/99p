@@ -13,39 +13,42 @@ jobs:
     name: Rust and extension (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup default stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Install Playwright for the extension e2e
         run: npm install --no-save --no-package-lock playwright && npx playwright install --with-deps chromium
       - run: scripts/check.sh
 
   macos:
-    name: Swift and app (macOS)
-    runs-on: macos-latest
+    name: Swift tests and Apple silicon build (macOS)
+    runs-on: macos-26-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup default stable
       # Includes p99-pcsc; tests that need a real YubiKey are #[ignore]d.
       - run: scripts/check.sh
+      # Cross-build before linking the native FFI into the Swift tests.
+      - run: macos/build-app.sh arm64
       - run: cargo build -p p99-ffi --release --locked
       - run: scripts/swift-tests.sh
-      - run: macos/build-app.sh
 
   windows:
     name: Rust, C# and app (Windows x64, ARM64 cross-build)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup default stable
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: 8.0.x
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       # Includes p99-pcsc over WinSCard; tests that need a real YubiKey are #[ignore]d.
       - run: scripts\check.ps1
       - run: windows\build.ps1 -Arch x64
