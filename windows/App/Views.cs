@@ -374,9 +374,9 @@ public sealed class ListView : View
 
     List<EntryInfo> Visible()
     {
-        // While filling, show the site's matches first (all of them if nothing is typed).
         if (Model.Fill != null && search.Text.Trim().Length == 0) return Model.FillMatches;
-        return Model.Filtered(search.Text);
+        var found = Model.Filtered(search.Text);
+        return Model.Fill == null ? found : found.Where(e => Model.FillMatches.Any(m => m.Id == e.Id)).ToList();
     }
 
     void Pick(EntryInfo e)
@@ -399,7 +399,7 @@ public sealed class ListView : View
             var dock = new DockPanel();
             DockPanel.SetDock(cancel, Dock.Right);
             dock.Children.Add(cancel);
-            dock.Children.Add(Stack(2, Text($"Fill into {f.Host}?", 13, bold: true), Small($"Pick {what}. Enter fills the first one.")));
+            dock.Children.Add(Stack(2, Text($"Fill into {f.Origin}?", 13, bold: true), Small($"Pick {what}. Enter fills the first one.")));
             fillBanner.Child = dock;
             fillBanner.Visibility = Visibility.Visible;
         }
