@@ -23,16 +23,17 @@ jobs:
       - run: scripts/check.sh
 
   macos:
-    name: Swift and app (macOS)
-    runs-on: macos-latest
+    name: Swift tests and Apple silicon build (macOS)
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       # Includes p99-pcsc; tests that need a real YubiKey are #[ignore]d.
       - run: scripts/check.sh
+      # Cross-build before linking the native FFI into the Swift tests.
+      - run: macos/build-app.sh arm64
       - run: cargo build -p p99-ffi --release --locked
       - run: scripts/swift-tests.sh
-      - run: macos/build-app.sh
 
   windows:
     name: Rust, C# and app (Windows x64, ARM64 cross-build)

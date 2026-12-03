@@ -11,6 +11,13 @@ on:
         description: Existing version tag, for example v0.1.5
         required: true
         type: string
+      macos_runner:
+        description: Hosted runner for building the Apple silicon app
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-latest
 
 permissions:
   contents: read
@@ -63,19 +70,27 @@ jobs:
 
   release:
     needs: [prepare, windows]
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
+    timeout-minutes: 25
     permissions:
       contents: write
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
     steps:
+      # The workflow's build helper can package tags that predate cross-builds.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+      - name: Stage the macOS build helper
+        run: cp macos/build-app.sh "$RUNNER_TEMP/build-app.sh"
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.commit }}
-      - run: rustup update stable && rustup default stable
-      - name: Build the app (ad-hoc signed, no Developer ID)
-        run: macos/build-app.sh
+      - name: Check the hosted Rust toolchain
+        run: rustc --version && cargo --version
+      - name: Build the Apple silicon app (ad-hoc signed, no Developer ID)
+        run: bash "$RUNNER_TEMP/build-app.sh" arm64 "$GITHUB_WORKSPACE/macos"
       - uses: actions/download-artifact@v4
         with:
           name: windows
@@ -84,6 +99,7 @@ jobs:
         run: |
           v="${RELEASE_TAG#v}"
           mkdir -p dist
+          codesign --verify --strict macos/build/99passwords.app
           ditto -c -k --keepParent macos/build/99passwords.app "dist/99passwords-$v-macos-arm64.zip"
           (cd extension && zip -r "../dist/99passwords-extension-$v.zip" . -x 'test/*' 'e2e/*' 'node_modules/*')
           (cd dist && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)

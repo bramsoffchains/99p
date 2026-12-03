@@ -8,6 +8,11 @@ macos/build-app.sh                 # builds "macos/build/99passwords.app"
 open macos/build/99passwords.app
 ```
 
+To cross-build the Apple silicon app on a supported Intel Mac, run
+`macos/build-app.sh arm64`. The build verifies both the app and the native
+messaging helper are ARM64. CI uses the hosted Intel runner for the cross-build
+and runs Swift tests on the host.
+
 - Click the 99passwords icon in the menu bar to open the panel; right-click for Lock and Quit.
   The footer shows when the vault was last changed and how full the key is.
 - With a YubiKey 5 plugged in, "Set up this YubiKey" then "Create vault" provisions it (slot 0x82, new
