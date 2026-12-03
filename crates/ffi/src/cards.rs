@@ -215,7 +215,7 @@ pub fn list(busy: &[(String, u32)]) -> Vec<Listed> {
 pub fn provision_options(label: &str) -> ProvisionOptions {
     ProvisionOptions {
         label: label.into(),
-        current_mgmt_key: None,
+        ..ProvisionOptions::default()
     }
 }
 

@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Microsoft.Win32;
 using NinetyNine.VaultKit;
+using NinetyNine.VaultKit.Bridge;
 using static NinetyNine.App.Ui;
 
 namespace NinetyNine.App;
@@ -76,7 +77,7 @@ public sealed class EditView : View
             if (kind == EntryKind.Login && Model.Fill is { } req)
             {
                 name.Text = req.SiteName;
-                AddSite(req.Host);
+                AddSite(req.Site.Website);
                 if (req.Password != null) SetValue(FieldKind.Password, req.Password);
                 if (req.Username != null) SetValue(FieldKind.Username, req.Username);
                 Model.PreviewFill(Value(FieldKind.Password) ?? "");
@@ -87,10 +88,13 @@ public sealed class EditView : View
         }
         name.Text = e.Name;
         foreach (var h in e.Hosts) AddSite(h);
+        foreach (var f in e.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin && f.Value != null))
+            AddSite(f.Value!);
         if (siteBoxes.Count == 0 && kind == EntryKind.Login) AddSite("");
         for (var i = 0; i < e.Fields.Count; i++)
         {
             var f = e.Fields[i];
+            if (f.Kind == FieldKind.WebsiteOrigin) continue;
             var v = f.Secret ? await Model.Reveal(e, i) ?? "" : f.Value ?? "";
             AddRow(f.Kind, f.Label, v);
         }
@@ -265,7 +269,7 @@ public sealed class EditView : View
 
     void AddSite(string host)
     {
-        var t = Field(host, "example.com");
+        var t = Field(host, "example.com or https://example.com:8443");
         siteBoxes.Add(t);
         sites.Children.Add(Labelled("website", t));
     }
@@ -298,15 +302,27 @@ public sealed class EditView : View
     async void Save()
     {
         if (FinalName().Length == 0 || Model.Busy) return;
-        var hosts = new List<string>();
-        foreach (var h in siteBoxes.Select(b => Hosts.Normalise(b.Text)))
-            if (h.Length > 0 && !hosts.Contains(h)) hosts.Add(h);
-        var draft = new EntryDraft { Id = entry?.Id, Kind = kind, Name = FinalName(), Hosts = hosts };
+        var origins = new List<string>();
+        var draft = new EntryDraft { Id = entry?.Id, Kind = kind, Name = FinalName() };
+        foreach (var value in siteBoxes.Select(b => b.Text.Trim()).Where(s => s.Length > 0))
+        {
+            if (BrowserSite.FromWebsite(value) is not { } site)
+            {
+                Model.Flash("Enter a hostname or an HTTPS website with a valid port.");
+                return;
+            }
+            if (site.HasExplicitPort)
+            {
+                if (!origins.Contains(site.Origin)) origins.Add(site.Origin);
+            }
+            else if (!draft.Hosts.Contains(site.Host)) draft.Hosts.Add(site.Host);
+        }
         foreach (var r in rows)
         {
             var v = r.Value();
             if (v.Length > 0) draft.Fields.Add(new EntryDraft.Field(r.Kind, r.GetLabel(), v));
         }
+        foreach (var origin in origins) draft.Fields.Add(new EntryDraft.Field(FieldKind.WebsiteOrigin, null, origin));
         await Model.Save(draft);
     }
 }
@@ -315,6 +331,10 @@ public sealed class EditView : View
 
 public sealed class SettingsView : View
 {
+    readonly TextBlock passwordAttemptLimit = Text("", 13, bold: true);
+    readonly ComboBox storageMode = StorageModePicker();
+    readonly TextBlock storageDetail = Small("");
+
     public SettingsView(AppModel m) : base(m)
     {
         var p = Prefs.Current;
@@ -332,16 +352,20 @@ public sealed class SettingsView : View
         DockPanel.SetDock(autoLock, Dock.Right);
         lockRow.Children.Add(autoLock);
         lockRow.Children.Add(Stack(2, Text("Auto-lock", 13, bold: true), Small("Locks the vault when you haven't used it for a while.")));
+        storageMode.SelectionChanged += (_, _) => ChangeStorageMode();
 
         var body = Stack(16,
-            Group("Security", Pad(lockRow)),
+            Group("Security", Pad(lockRow), Pad(Stack(4, passwordAttemptLimit,
+                Small("Set the failed password attempt limit during vault setup or when cloning to a new YubiKey.")))),
             Group("Browser", Action("Add the browser extension", "Logins offered and filled right in the page, in Chrome or Edge.", ExtensionSetup)),
+            Group("Vault storage", Pad(Labelled("storage mode", Stack(6, storageMode, storageDetail)))),
             Group("Protect your vault",
                 Action("Clone my YubiKey", "Copy the vault to a second YubiKey and keep it somewhere safe.", () => Model.Go(new Route.Backup())),
                 Action("Save a backup file", "An encrypted file only your YubiKeys and master password can open.", SaveBackup)),
             Group("Bring passwords in",
                 Action("Restore a backup file", "Merge a .99p backup into this vault.", RestoreBackup),
-                Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther)),
+                Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther),
+                Action("Import Bitwarden JSON", "Logins from a plain or password-protected Bitwarden export.", ImportBitwarden)),
             Group("Take passwords out",
                 Action("Export to another app", "An unencrypted CSV or JSON file, for moving to another password manager.", ExportOther)),
             Small($"99passwords {typeof(SettingsView).Assembly.GetName().Version?.ToString(3)} for Windows · MIT licence"));
@@ -352,6 +376,28 @@ public sealed class SettingsView : View
         d.Children.Add(header);
         d.Children.Add(Scroll(body));
         Root = d;
+    }
+
+    public override void Update()
+    {
+        passwordAttemptLimit.Text = Model.PasswordAttempts?.Limit is { } limit
+            ? $"Failed password attempt limit · {limit}"
+            : "Failed password attempt limit unavailable";
+        var capacity = Model.Capacity;
+        storageMode.IsEnabled = capacity != null && !Model.Busy;
+        storageMode.SelectedIndex = capacity == null ? -1 : capacity.Mode == "single" ? 1 : 0;
+        storageDetail.Text = capacity == null ? "" : StorageModeDetail(capacity.Mode == "single");
+    }
+
+    void ChangeStorageMode()
+    {
+        if (!storageMode.IsEnabled || Model.Capacity is not { } capacity || storageMode.SelectedIndex < 0) return;
+        bool singleBank = storageMode.SelectedIndex == 1;
+        if (singleBank == (capacity.Mode == "single")) return;
+        Update();
+        string mode = singleBank ? "Single bank" : "A/B";
+        if (Confirm($"Switch storage to {mode}?\n\n{StorageModeDetail(singleBank)}\n\nSave an encrypted backup first and leave the YubiKey plugged in until the change finishes."))
+            Model.SetSingleBank(singleBank);
     }
 
     static StackPanel Group(string title, params UIElement[] rows) =>
@@ -449,13 +495,47 @@ public sealed class SettingsView : View
     async void ImportOther()
     {
         if (OpenPath("CSV or 99passwords JSON (*.csv;*.json)|*.csv;*.json") is not { } path) return;
-        if (await Model.ImportPlain(path) is { } r)
+        if (await Model.ImportFile(path) is { } r)
+            ShowImportResult(r, bitwarden: false);
+    }
+
+    async void ImportBitwarden()
+    {
+        if (Model.Busy || OpenPath("Bitwarden JSON (*.json)|*.json") is not { } path) return;
+        var pass = Secret();
+        var win = new Window
         {
-            var text = $"Imported {r.Imported} item{(r.Imported == 1 ? "" : "s")}.";
-            if (r.Skipped.Count > 0)
-                text += "\n\nSkipped:\n" + string.Join("\n", r.Skipped.Take(10).Select(s => $"line {s.Line}: {s.Reason}"));
-            PanelWindow.Modal(() => MessageBox.Show(PanelWindow.Current!, text + "\n\nDelete the file you imported from when you're done.", "Import"));
+            Title = "Import Bitwarden JSON", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = PanelWindow.Current, ShowInTaskbar = false,
+        };
+        win.Content = new Border
+        {
+            Padding = new Thickness(16), Width = 380,
+            Child = Stack(10,
+                Text(Path.GetFileName(path), 13, bold: true),
+                Small("For an encrypted file, choose Password protected when exporting from Bitwarden. Leave the password blank for plain JSON."),
+                Labelled("export password", pass),
+                Button("Import logins", () => win.DialogResult = true)),
+        };
+        if (PanelWindow.Modal(() => win.ShowDialog()) != true) { pass.Clear(); return; }
+        string password = pass.Password;
+        pass.Clear();
+        if (await Model.ImportFile(path, password) is { } r)
+            ShowImportResult(r, bitwarden: true);
+    }
+
+    static void ShowImportResult(ImportResult r, bool bitwarden)
+    {
+        var text = $"Imported {r.Imported} item{(r.Imported == 1 ? "" : "s")}.";
+        if (r.Skipped.Count > 0)
+        {
+            string label = bitwarden ? "Item" : "Line";
+            text += $"\n\nSkipped {r.Skipped.Count}\n"
+                + string.Join("\n", r.Skipped.Take(10).Select(s => $"{label} {s.Line}: {s.Reason}"));
         }
+        var cleanup = bitwarden ? "If you used a plaintext export, delete it when you're done."
+            : "Delete the file you imported from when you're done.";
+        PanelWindow.Modal(() => MessageBox.Show(PanelWindow.Current!, text + "\n\n" + cleanup, "Import"));
     }
 
     async void ExportOther()
@@ -543,12 +623,16 @@ public sealed class BackupView : View
         foreach (var c in plugged)
         {
             var label = Field($"Backup {c.Serial}");
+            var attempts = Field((Model.PasswordAttempts?.Limit ?? byte.MaxValue).ToString());
+            var clone = Button("Clone this vault onto it", async () =>
+            {
+                if (ParsePasswordAttemptLimit(attempts) is { } limit && await Model.CloneTo(c, label.Text.Trim(), limit))
+                    await Refresh();
+            });
+            attempts.TextChanged += (_, _) => clone.IsEnabled = ParsePasswordAttemptLimit(attempts) != null;
             UIElement action = c.HasVault
                 ? Button("Sync", async () => { await Model.Sync(c); await Refresh(); })
-                : Stack(6, Labelled("name", label), Button("Clone this vault onto it", async () =>
-                {
-                    if (await Model.CloneTo(c, label.Text.Trim())) await Refresh();
-                }));
+                : Stack(6, Labelled("name", label), PasswordAttemptLimitField(attempts), clone);
 
 
             others.Children.Add(Card(Pad(Stack(6,

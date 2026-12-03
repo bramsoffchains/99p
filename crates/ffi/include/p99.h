@@ -31,18 +31,27 @@ P99Status p99_list_cards(P99Buf *out_json);
 P99Status p99_open(const char *reader_id, P99Session **out);
 void      p99_close(P99Session *s);          /* locks + zeroizes + frees */
 
-/* New vault on a card without one (SPEC 8.1). Returns an unlocked session.
+/* New A/B vault on a card without one (SPEC 8.1). Returns an unlocked session.
  * label may be NULL. P99_ERR_MGMT_KEY: non-default management key. */
 P99Status p99_provision(const char *reader_id, const uint8_t *pass, size_t pass_len,
                         const char *label, P99Session **out);
+/* Same, with explicit storage mode (true = single bank, false = A/B). */
+P99Status p99_provision_with_bank_mode(const char *reader_id, const uint8_t *pass, size_t pass_len,
+                                       const char *label, _Bool single_bank, P99Session **out);
+/* Same, with a card-enforced limit of 1 to 255 consecutive wrong passphrases. */
+P99Status p99_provision_with_options(const char *reader_id, const uint8_t *pass, size_t pass_len,
+                                     const char *label, _Bool single_bank, uint8_t pin_attempts, P99Session **out);
 
 /* Blocks until touch or timeout. passphrase: NFC-normalised UTF-8.
  * P99_ERR_WRONG_PIN: wrong passphrase (refused by the card, before the touch;
- * see p99_pin_tries). P99_ERR_PIN_BLOCKED: 255 wrong passphrases; the vault
- * on this card is gone for good. */
+ * see p99_pin_tries). P99_ERR_PIN_BLOCKED: the card exhausted its PIN attempts
+ * and cannot open this vault again. */
 P99Status p99_unlock(P99Session *s, const uint8_t *pass, size_t pass_len);
-/* PIN tries left on the card (255 when fresh). Costs no try. */
+/* PIN tries left on the card. Costs no try. */
 P99Status p99_pin_tries(P99Session *s, uint32_t *out_left);
+/* Also reports the configured limit. out_limit may be NULL. A limit of 0
+ * means unavailable on this firmware, and out_left is capped at 15. */
+P99Status p99_pin_attempts(P99Session *s, uint32_t *out_left, uint32_t *out_limit);
 void      p99_lock(P99Session *s);
 _Bool     p99_is_unlocked(P99Session *s);
 
@@ -77,6 +86,8 @@ void p99_set_removal_callback(P99Session *s, P99RemovalFn fn, void *ctx);
 /* {"used":12288,"capacity":23552,"mode":"ab","revision":42,"updated_at":1764250000}
  * updated_at: unix seconds of the last change to the vault content. */
 P99Status p99_capacity(P99Session *s, P99Buf *out_json);
+/* Change the unlocked vault's storage mode on the card (SPEC 9.2). No touch. */
+P99Status p99_set_single_bank(P99Session *s, _Bool single_bank);
 
 /* Backup keys (SPEC 9.4). Every multi-APDU call holds one PC/SC transaction
  * on each card it uses.
@@ -87,6 +98,9 @@ P99Status p99_known_keys(P99Session *s, P99Buf *out_json);
 /* Turns the YubiKey in backup_reader (no vault on it yet) into a clone of
  * this vault. No touch. label may be NULL. P99_ERR_MGMT_KEY: custom key. */
 P99Status p99_clone_to(P99Session *s, const char *backup_reader, const char *label);
+/* Same, with the backup card's own limit of 1 to 255 wrong passphrases. */
+P99Status p99_clone_to_with_pin_attempts(P99Session *s, const char *backup_reader, const char *label,
+                                         uint8_t pin_attempts);
 
 /* Reconciles with another YubiKey holding this vault (one touch on it).
  * out_relation: 0 already in sync, 1 the other key was updated,
@@ -113,6 +127,11 @@ P99Status p99_export_plain(P99Session *s, uint32_t format, P99Buf *out);
 /* Plaintext import (99p-v1 JSON or CSV, detected) in one save.
  * {"imported":12,"skipped":[{"line":4,"reason":".."}]} */
 P99Status p99_import_plain(P99Session *s, const uint8_t *data, size_t len, P99Buf *out_json);
+
+/* Plain Bitwarden login JSON import (SPEC 13.3). Pass NULL,0 for the password.
+ * Same report as p99_import_plain; "line" is the item's one-based index. */
+P99Status p99_import_bitwarden(P99Session *s, const uint8_t *data, size_t len,
+                               const uint8_t *password, size_t password_len, P99Buf *out_json);
 
 /* Generators (no session needed). class_flags: 1 lower, 2 upper, 4 digits,
  * 8 symbols, 16 avoid ambiguous characters. length 4..128, words 3..20. */

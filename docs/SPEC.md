@@ -30,8 +30,8 @@ and management key · 9 Save, load, tearing, clones · 10 Favicon cache ·
   `chacha20poly1305 0.11`, `p256 0.14` (arithmetic, ecdh), `hkdf 0.13`,
   `hmac 0.13`, `sha2 0.11`, `sha1 0.11` (TOTP only), `aes 0.9` / `des 0.9` (management-key auth only),
   `zeroize 1.9` (no derive), `getrandom 0.4`, `miniz_oxide 0.9`.
-  No password-stretching KDF: the card's PIN counter limits guessing (§5.1).
-  Total: 59 crates in `cargo tree`, none of them proc-macros.
+  RustCrypto `argon2 0.6.0` implements the memory-hard passphrase derivation
+  for new vaults (§5.1). The core has no proc-macro dependencies.
 - FFI is a hand-written plain C ABI (§11), not UniFFI: UniFFI pulls in
   `syn`/proc-macros, a scaffolding generator and a runtime, which conflicts
   with the minimal, auditable goal. The surface the app needs is small (~20
@@ -51,7 +51,7 @@ user already has.
 | `0x5FC210`..`0x5FC217` | Bank A, chunks 0..7 |
 | `0x5FC220`..`0x5FC227` | Bank B, chunks 0..7 |
 | Slot `0x82` | P-256 vault key, PIN policy ALWAYS, touch policy ALWAYS |
-| PIN | 8 characters derived from the passphrase (§5.1), 255 tries |
+| PIN | 8 characters derived from the passphrase (§5.1), 1–255 attempts per key (default 255) |
 | PUK | blocked at provisioning: there is no way to reset the PIN |
 
 - `OBJ_MAX = 3052` is the maximum bytes stored per object (the value inside
@@ -61,15 +61,17 @@ user already has.
 - **A/B mode** (default): bank capacity 8 × 3052 = 24,416 bytes of image.
   After the 216-byte header and 1 KiB padding the ciphertext can be at most
   23 KiB (23,552 bytes), which is 23,536 bytes of compressed plaintext.
-- **Single-bank mode** (explicit opt-in, manifest flag): one bank spans
+- **Single-bank mode** (core setting and manifest flag): one bank spans
   `0x5FC210..17` then `0x5FC220..27`, 16 chunks, 48,832 bytes, so up to 47 KiB
-  of ciphertext. Writes overwrite the live vault and are **not tear-safe**; the
-  UI must say so and recommend a synced backup key.
+  of ciphertext. Writes overwrite the live bank and can leave it unreadable
+  if interrupted. Select a mode during desktop setup or change it under
+  **Settings → Vault storage** after unlocking. Use a verified backup
+  for a vault configured with single-bank storage.
 - Measured (core `benchmark` test): 500 logins with 20-character random
   passwords, one in five with TOTP, need about 26 KB of ciphertext when their
   timestamps differ, so an A/B bank holds roughly 450 such entries. A bulk
-  import (shared timestamps) of 500 still fits A/B. Beyond that, single-bank
-  mode is the documented opt-in.
+  import (shared timestamps) of 500 still fits A/B in this benchmark.
+  Capacity varies with the data and available PIV storage.
 - Measured (core `capacity` test, saving one item at a time until full):
 
   | Content | A/B | Single-bank |
@@ -80,13 +82,18 @@ user already has.
   | Notes only (~300 characters each) | 227 | 480 |
   | Mixed, key already holding 4.5 KB of other certificates | 360 | 759 |
 
-- If a single-bank save runs out of NVM partway (`6A84`), it has already
-  overwritten part of the only copy, so the core immediately saves the
-  previous vault again before reporting `Error::Capacity`.
-- The UI capacity meter shows `image_len / bank_capacity`. Warn at 80%. When a
-  save would not fit, refuse it and offer single-bank mode. The core reports
-  `Error::Capacity`; a `6A84` from the card (NVM full because of other
-  certificates) is reported the same way.
+- If a write runs out of NVM partway (`6A84`) and may have overlapped the
+  committed image, the core tries to restore the original bytes before
+  returning the error. The same card transaction covers both operations.
+- The UI capacity indicator uses the binary sizes of the padded ciphertext
+  and the layout's ciphertext limit. Additional PIV certificates or objects
+  may consume storage before that limit is reached. A raw body over 1 MiB,
+  a ciphertext over the layout limit, or a card reporting NVM full (`6A84`)
+  yields `Error::Capacity`.
+
+Capacity errors distinguish the bank-image size cap, the 1 MiB uncompressed
+body limit and physical PIV storage exhaustion. The desktop apps report the
+required and available size when the error includes those values.
 
 ## 3. Manifest (`0x5FC200`, 88 bytes)
 
@@ -129,7 +136,7 @@ of object `bank_base + i`. There is no per-chunk header: integrity comes from
 | 7 | 1 | PIV `slot` of the vault key (0x82) |
 | 8 | 16 | `vault_uuid` |
 | 24 | 8 | `revision` (u64) |
-| 32 | 1 | `kdf_id`: 2 = HKDF-SHA256, no stretching (§5.1) |
+| 32 | 1 | `kdf_id`: 2 = legacy HKDF-SHA256, 3 = Argon2id (§5.1) |
 | 33 | 11 | reserved, 0 (were Argon2 parameters under `kdf_id` 1) |
 | 44 | 16 | `salt` |
 | 60 | 8 | `card_fpr` = SHA-256(card pubkey, SEC1 uncompressed)[0..8] |
@@ -147,7 +154,7 @@ of object `bank_base + i`. There is no per-chunk header: integrity comes from
   therefore authenticated, so an older bank relabelled with a higher revision
   does not decrypt.
 - A decoder MUST reject: unknown magic, `container_v` > 1 (read-only "newer
-  version" error), `kdf_id` ≠ 2,
+  version" error), unknown `kdf_id`,
   `ct_len` = 0, not a multiple of 1024 or larger than the bank allows, and
   non-zero reserved bytes.
 
@@ -159,11 +166,15 @@ of object `bank_base + i`. There is no per-chunk header: integrity comes from
 - `pass`: master passphrase as UTF-8. The app NFC-normalises it before it
   crosses the FFI (`precomposedStringWithCanonicalMapping`); the core does not
   normalise.
-- `P = HKDF-SHA256(salt = salt, ikm = pass, info = "99p/v1/pass")`. The
-  salt is random per vault and changes only when the passphrase changes.
-  There is **no stretching** (Argon2 was dropped): every guess has to go
-  through the card's PIN check, and the card blocks for good after 255 wrong
-  ones (§8.1, §14), so a slow KDF would only slow down honest unlocks.
+- The 16-byte salt is random per vault. New provisioning uses `kdf_id = 3`.
+  Derive the 32-byte `P` with Argon2id v1.3, 65,536 KiB of memory, three
+  passes and four lanes. These parameters are fixed by ID 3. A file or card
+  cannot supply its own resource limits. The working memory is wiped on
+  return. `P` uses the same page-locking and zeroisation as other secrets.
+- Existing `kdf_id = 2` vaults and exports continue to derive
+  `P = HKDF-SHA256(salt = salt, ikm = pass, info = "99p/v1/pass")`. Saves,
+  clones and exports retain the vault's current KDF ID and salt. Use the
+  recovery workflow in §13.1 to migrate a legacy vault or rotate a passphrase.
 - `PIN = map(HKDF-SHA256(salt = "99p/v1/pin", ikm = P, info = "")[0..8])`,
   each byte `b` becoming `ALPHABET[b & 63]` with
   `ALPHABET = A–Z a–z 0–9 - _` (48 bits). The card's PIV PIN is 6 to 8
@@ -198,7 +209,7 @@ private key.
 1. Read the active bank (§9.3) without touching the card or using the PIN.
 2. `P`, then `PIN` (§5.1).
 3. VERIFY `PIN`. A wrong passphrase is refused here, before any touch, and
-   costs one of the 255 tries (`Error::WrongPin { tries_left }`; the app
+   costs one of the 1–255 attempts per key (default 255) (`Error::WrongPin { tries_left }`; the app
    shows the count after 10 wrong ones). At 0 the PIN is blocked (`Error::PinBlocked`) for good:
    the PUK is blocked too, so the vault on this card is lost.
 4. `Z = GENERAL AUTHENTICATE ECDH(slot 0x82, E)`, right after the VERIFY
@@ -230,12 +241,13 @@ console or remote disconnect. Locking an unlocked session also sends VERIFY with
 | 2 | 1 | compression: 0 = none, 1 = raw DEFLATE (RFC 1951, `miniz_oxide` level 10) |
 | 3 | 1 | reserved, 0 |
 | 4 | 4 | `body_len` (u32), stored body length |
-| 8 | 4 | `raw_len` (u32), uncompressed length; inflate is capped to this value and to 1 MiB |
+| 8 | 4 | `raw_len` (u32), uncompressed length; save, export and load cap it at 1 MiB |
 | 12 | body_len | body |
 | … | | zero padding to `ct_len − 16` |
 
 `ct_len = 1024 · ceil((12 + body_len + 16) / 1024)`. Padding hides the entry
-count and the size of edits to within 1 KiB. A reader with `schema_v` newer
+count and the size of edits to within 1 KiB. The encoder refuses over-limit bodies before compression. Saves and encrypted
+exports also decode the framed payload before committing it. A reader with `schema_v` newer
 than it supports opens the vault **read-only**.
 
 ### 6.2 TLV encoding
@@ -271,6 +283,7 @@ Field: 0x01 `kind` (u8), 0x02 `label` (custom kinds only), 0x03 `value`
 |---|---|
 | 0x01 Username, 0x02 Password, 0x07 CardHolder, 0x08 PIN, 0x09 Note, 0x10 CustomText, 0x11 CustomSecret, 0x04 CardNumber, 0x06 CardCVV | UTF-8 |
 | 0x20 FirstName, 0x21 LastName, 0x22 Email, 0x23 Phone, 0x24 Street (lines separated by `\n`), 0x25 City, 0x26 Postcode, 0x27 Region, 0x28 Country | UTF-8, not secret (Identity entries, for form autofill) |
+| 0x29 WebsiteOrigin | UTF-8 canonical HTTPS origin with an explicit non-default port, for login entries |
 | 0x05 CardExpiry | UTF-8 `YYYY-MM` |
 | 0x03 TOTP | `flags: u8 \|\| period: u8 \|\| secret` where flags bits 0-1 are the algorithm (0 SHA-1, 1 SHA-256, 2 SHA-512), bits 2-3 are digits − 6 (6, 7 or 8), bits 4-7 are 0; period 0 means 30 s; `secret` is the raw decoded key (not base32, not an `otpauth://` URI) |
 
@@ -287,14 +300,19 @@ during a rotation, §8.2).
 
 ### 6.6 Hosts
 
-Stored normalised: lowercase ASCII, IDNA labels kept in punycode form as the
-browser reports them, no scheme, port, path, userinfo or trailing dot. The
-leading `www.` is kept as entered but ignored when matching. Request host
-`h` matches entry host `e` if `h == e` (rank 0) or `h` ends with `"." + e`
-(rank 1, subdomain). An entry for `example.com` therefore matches
-`app.example.com`, but not `example.com.evil.net`. Entries are never matched
-on registrable-domain heuristics alone (no public-suffix list in v1); the UI
-always shows "Fill into `<host>`?".
+Entries store lowercase ASCII hostnames, with IDNA labels in punycode. Scheme,
+port, path, userinfo and any trailing dot are removed when normalising a
+saved host. A leading `www.` stays in the saved value.
+
+The generic Rust host search ranks exact and subdomain matches, ignoring a
+leading `www.` for that search. For browser fills on HTTPS port 443 the
+desktop apps require an exact saved hostname. On other HTTPS ports login
+and one-time-code fills require a WebsiteOrigin field with the exact
+origin. The Website editor stores an explicit non-default HTTPS port in
+that field, separate from the legacy host list. For example,
+`https://example.com:8443` authorises just that origin. It does not
+authorise port 443, any other port or any other hostname. Older apps ignore
+the field and can omit it when saving. Upgrade all writers before using it. See §12.2 for the document and form checks.
 
 ## 7. PIV APDU profile
 
@@ -376,10 +394,10 @@ management key authentication.
    otherwise the default PIN must verify). If not, stop: the user resets PIV
    (`99p piv-reset <serial>`) or uses another key.
 5. Create the salt; derive `P` and `PIN`.
-6. Authenticate the management key, VERIFY `123456`, SET PIN RETRIES 255 / 1
+6. Authenticate the management key, VERIFY `123456`, SET PIN RETRIES with the selected PIN retry limit and one PUK try
    (this resets PIN and PUK to the defaults, which is why it comes first),
    send one wrong PUK so the PUK is **blocked**, and change the PIN to `PIN`.
-   With no PUK, nothing can reset the PIN: the 255th wrong passphrase bricks
+   With no PUK, nothing can reset the PIN: exhausting PIN attempts bricks
    the vault on this card (the PIV application can still be reset, empty).
 7. Generate the P-256 key (PIN always, touch always). Store `Q_card`.
 8. Create the vault: random `vault_uuid` and `vault_secret`.
@@ -417,7 +435,10 @@ included. Phase 3 still tests on hardware what really happens (§15).
 ### 9.2 Save algorithm (A/B mode)
 
 ```
-r_new  = max(revision of every valid bank seen on this card, vault max) + 1
+0. In the card transaction, load the committed image again. Compare bank,
+   revision and digest with the session snapshot. If they differ, stop and
+   ask the user to unlock the current vault before retrying.
+r_new  = max(committed revision, target header revision, vault max) + 1
 target = the bank that is NOT the one in use (single-bank: the only bank)
 1. build image (§4, §5.2) with revision r_new, fresh head, ancestors = [old head] + ancestors[..31]
 2. authenticate the management key
@@ -458,27 +479,32 @@ that the failure is detected (`NoValidVault`), not silently mixed.
 
 - Every card has its own non-exportable slot-0x82 key and its own management
   key. All of them are listed in `known_keys`, inside the vault.
-- **Clone** (vault unlocked from card A, card B inserted): provision B (§8.1,
-  steps 1 to 7, with the session's `P`, so B gets the same derived PIN and
-  its own 255 tries), add B to `known_keys`, save to B (wrapped to `Q_B`), then save
-  to A so A knows about B. Both carry the same `vault_uuid`, salt and
-  passphrase. Only one card needs to be inserted at a time: the app keeps the
-  unlocked vault in RAM and prompts "insert backup key".
-- **On plug-in** of a card with the same `vault_uuid` while unlocked, read its
-  manifest (no touch). If its revision ≥ ours, unlocking it costs one touch.
-  Compare heads:
+- **Clone**: keep the unlocked source YubiKey connected and insert the
+  second key. Check that the source is current and the destination has no
+  vault before provisioning. Provision B with the source's `P` and derived
+  PIN, give B the selected retry limit (the app suggests the source limit when known), and add B to `known_keys`. Save to B
+  wrapped to `Q_B`, then update A so it knows about B. The clone shares the
+  source `vault_uuid`, KDF ID and salt, so the same passphrase unlocks both.
+- **Sync**: check that the cards share the `vault_uuid`, KDF ID and salt.
+  Recheck that the unlocked source card still matches its session snapshot.
+  Decrypt the other card's loaded image with one touch, then compare heads
+  to determine whether a write is needed. Both vaults must be writable:
   - same head: in sync;
   - their head is in our `ancestors`: they are stale, so offer "update backup";
   - our head is in their `ancestors`: we are stale, so adopt theirs;
   - otherwise they have **diverged**: merge.
+  Clones use the source's storage mode. A stale key adopts the newer
+  vault's settings when synced. A divergent merge uses the mode on the
+  key that initiated sync.
 - **Merge**: union of entries by `id`. For the same id, the higher `updated_at`
   wins; on a tie, the lexicographically greater TLV encoding wins
   (deterministic). Tombstones take part like entries, so deletions propagate.
   `known_keys` are unioned by serial, keeping the record with the greater
   `added_at`. The new head's `ancestors` start with both old heads. Tombstones
   older than 365 days are pruned on save.
-- `last_synced_rev` is updated for each card written in the session. The UI
-  shows backup keys that are more than N revisions behind.
+- `last_synced_rev` is interpreted in the active card's revision numbering.
+  The app uses it to show when a backup is behind. Independent cards can
+  have different bank revisions even when their vault contents are in sync.
 
 ## 10. Favicon cache
 
@@ -519,6 +545,16 @@ when they were written, which is acceptable.
   session. `p99_mock_enable` / `p99_mock_set_present` drive in-memory cards
   for development and UI tests; they never touch real hardware.
 
+The desktop apps use `p99_provision_with_bank_mode` for the chosen layout
+at setup and `p99_set_single_bank` for a confirmed change on an unlocked
+vault. The original `p99_provision` ABI continues to select A/B mode.
+
+Provision and clone options accept 1–255 PIN attempts. The older C ABI
+entry points use 255. Retries belong to each physical YubiKey and a correct
+password restores its counter. Settings shows the configured limit on
+hardware that can report it. Existing keys retain their limit. To set a
+different limit, provision or clone a fresh key.
+
 ### 11.3 Entry JSON (`p99_upsert_entry`)
 
 ```
@@ -535,8 +571,8 @@ string because it is a full u64. Hosts are lowercased and deduplicated. A
 TOTP value is a base32 secret with default parameters (SHA-1, 6 digits,
 30 s). The fields array replaces the entry's fields, so the app reveals
 the old values before editing. Username, CardHolder, CardExpiry and
-CustomText are not secret and appear in `p99_list_entries`; every other
-kind only through `p99_reveal_field`.
+CustomText and WebsiteOrigin are not secret and appear in
+`p99_list_entries`. Secret values appear only through `p99_reveal_field`.
 
 ## 12. Browser bridge
 
@@ -588,20 +624,28 @@ Bridge to app, first message on every connection:
 
 Extension to app:
 - `{"type":"cancel","req_id":"r1"}` when the extension gives up (3 min timeout).
-- `{"type":"hello","ext_version":"1.0.0"}` → `{"type":"hello","app_version":"…","locked":true}`
-- `{"type":"fill_request","req_id":"r1","mode":"login"|"signup"|"totp"|"identity","host":"github.com","origin":"https://github.com","username":"optional","favicon_png":"base64, optional"}`
-  - `host` and `origin` are taken by the **service worker** from
-    `sender.tab.url` / `sender.origin`, never from page script. The app
-    normalises the host again and displays it.
-  - App reply: `{"type":"fill","req_id":"r1","host":"github.com","username":"…","password":"…","totp":"123456"}`,
+- `{"type":"hello","ext_version":"1.0.2"}` → `{"type":"hello","app_version":"…","locked":true}`
+- `{"type":"open","req_id":"o1"}` opens the desktop panel and replies
+  `{"type":"opened","req_id":"o1"}` once it is shown. The extension sends
+  this from the explicit **Open 99passwords** menu action in a top-frame
+  HTTPS document. It carries no site or credential data.
+- `{"type":"fill_request","req_id":"r1","mode":"login"|"username"|"signup"|"totp"|"identity","host":"github.com","origin":"https://github.com","username":"optional","favicon_png":"base64, optional"}`
+  - The service worker derives the destination from Chrome's content-script
+    sender URL and document ID, or the tab URL for toolbar and shortcut
+    requests. The app validates and displays the canonical HTTPS origin
+    and matches the saved website as defined in §6.6. Identity fills remain
+    limited to the default HTTPS port.
+  - `username` fills the first step with only the account name. After the
+    page advances, make a separate request for the password.
+  - App reply: `{"type":"fill","req_id":"r1","host":"github.com","origin":"https://github.com","username":"…","password":"…","totp":"123456"}`,
     `{"type":"cancel","req_id":"r1"}` or `{"type":"error","req_id":"r1","code":"locked"}`.
   - For `signup`, the app shows Create Login with the generator; "Fill & Save"
     saves to the card **before** replying with `fill`. Regenerating updates the
     same entry id. Until then, each change to Create Login's password
     (regenerated or edited) is sent as
-    `{"type":"fill_preview","req_id":"r1","host":"github.com","password":"…"}`,
-    which does not end the request; the extension fills it into the page's
-    password fields at once if `req_id` and `host` match. Closing Create Login
+    `{"type":"fill_preview","req_id":"r1","host":"github.com","origin":"https://github.com","password":"…"}`,
+    which does not end the request. The extension binds preview and final
+    replies to the active request and origin. Closing Create Login
     without saving leaves the last one in the page, unsaved.
   - `identity` is sent for forms with two or more name, email, phone or address
     fields (or a lone email field) and no password or code field, or when the
@@ -611,8 +655,11 @@ Extension to app:
     replies `{"type":"fill",…,"identity":{"first_name","last_name","email","phone","street","city","postcode","region","country"}}`
     (present keys only). The page fills empty fields by `autocomplete` token,
     then by name/id/placeholder/label hints.
-- `{"type":"has_match","req_id":"m1","host":"github.com"}` →
-  `{"type":"has_match","req_id":"m1","match":true,"locked":false,"logins":[{"id":"7","name":"GitHub","username":"alice"}],"identities":[{"id":"12","name":"Ada Lovelace"}]}`.
+- `{"type":"has_match","req_id":"m1","host":"github.com","origin":"https://github.com"}` →
+  `{"type":"has_match","req_id":"m1","origin":"https://github.com","match":true,"locked":false,"logins":[{"id":"7","name":"GitHub","username":"alice"}],"identities":[{"id":"12","name":"Ada Lovelace"}]}`.
+  The app accepts older queries without an origin on port 443. On other
+  ports the extension requires the exact origin in match, preview and
+  fill replies.
   Drives the red dot on the toolbar icon and the dropdown under a login
   field. `logins` are the host's login entries (same rule as the panel's
   suggestions, at most 20) with name and username only, never a secret.
@@ -620,8 +667,8 @@ Extension to app:
   full name) only, listed in an identity field's dropdown. While the vault is
   locked, `match` is false and both lists are empty.
 - `fill_request` may carry `"entry_id":"7"`, the login or identity picked in
-  that dropdown. If the vault is unlocked and that entry is one of the host's
-  logins (`login`) or an identity (`identity`), the app fills it without
+  that dropdown. If the vault is unlocked and that entry matches the site
+  (`login`) or is an identity (`identity`), the app fills it without
   showing the panel; otherwise it shows the panel as usual.
 - Clicking the 99passwords icon in a field opens a menu: the site's logins,
   then "Generate a strong password", "Save new login" and "Open 99passwords".
@@ -648,19 +695,22 @@ Extension to app:
   `login` fill.
 - The bridge answers `{"type":"error","code":"app_unavailable"|"app_untrusted"}`
   (no `req_id`) if it cannot reach or trust the app.
-- The extension fills only into the top frame, and only if its origin still
-  matches `origin` after the panel closes (cross-origin iframes are not
-  filled in v1), then
-  drops its references. It never stores credentials and has no popup.
-  Permissions: `nativeMessaging`, `activeTab`, `scripting`, `storage`
-  (settings only), `commands` and `favicon` (the 32×32 icon comes from
-  Chrome's local favicon cache, never from the network). Chrome commands cannot
-  bind `\`, so the command defaults to Cmd+Shift+L; Cmd+\ works inside pages
-  through the content script. The inline field icon, the fill and "generate a
-  password" offers, and the toolbar dot need a content script and the tab URL
-  on every site, so the extension asks for `<all_urls>` at install. The
-  content script never receives credentials; clicking it asks the service
-  worker to start a normal fill.
+- The extension pins each request to the top-frame Chrome document ID
+  and the original form and fields. If the document, URL, fields or submission
+  destination change, or the form targets a different origin, the fill
+  stops. This applies to password previews too. The extension drops its
+  references after each request and never stores credentials.
+  The form check covers the declared form action, any submit control's
+  `formaction`, the form method, and the original fields' ownership and types.
+  The inline menu accepts trusted user events. It passes selection and
+  request metadata to the service worker. The service worker handles the
+  credential reply and injects it only into the bound document.
+- The manifest requests `nativeMessaging`, `activeTab`, `scripting` and
+  `favicon`. Icons come from Chrome's local favicon cache. Host access and
+  content-script matches are limited to `https://*/*`, while the fill path
+  limits identity autofill to standard-port HTTPS. The browser shortcut
+  defaults to Cmd+Shift+L or Ctrl+Shift+L on Windows. Cmd+\ also works through
+  the content script.
 
 ## 13. Export / import
 
@@ -668,7 +718,7 @@ Extension to app:
 
 ```
 "99PX" | container_v u16 = 1 | flags u8 | reserved u8 | vault_uuid[16] | revision u64
-| kdf_id u8 = 2 | reserved[11] | salt[16]
+| kdf_id u8 (2 = legacy HKDF-SHA256, 3 = Argon2id) | reserved[11] | salt[16]
 | recipient_count u8 | recipients[n] | payload_nonce[12] | ct_len u32 | ciphertext
 recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_nonce[12] | wrapped_dek[48]   (102 bytes)
 ```
@@ -681,20 +731,46 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
   (SHA-256(R)[0..2]); `id = SHA-256("99p/v1/rk-id" || R)[0..8]`; eph_pub is all
   zero; `KEK = HKDF(salt = "99p/v1/recovery", ikm = R || P, info = vault_uuid)`.
   **The recovery key also needs the passphrase** (two factors: paper plus
-  memory). Without stretching, someone holding the file and this recovery
-  key can guess the passphrase offline at full speed. (This file recovery
-  key is separate from the YubiKey PIN; YubiKeys have no PUK.)
+  memory). Someone holding both the export and its recovery key can test
+  passphrase guesses offline. ID 3 charges the Argon2id cost per guess.
+  ID 2 has only HKDF. The file recovery key is separate from the card's PUK.
 - AAD for each wrap: every byte before `recipients`, plus the recipient's
   first 54 bytes. Payload AAD: every byte before the ciphertext. The plaintext
   format is §6.1, without the 1 KiB padding requirement.
 - Import of `.99p`: unlock with a known card (touch) or a recovery key, then
-  merge (§9.4) or replace.
+  merge entries (§9.4). The destination keeps its own card identities, PIN,
+  UUID and KDF.
+
+To migrate an existing vault to Argon2id or rotate its passphrase:
+
+1. Unlock the existing vault and export a `.99p` file with a recovery key.
+   Keep that key separate from the export.
+2. Provision a fresh dedicated YubiKey with the patched app and a new
+   passphrase. New vaults use ID 3. Leave the original card provisioned
+   until you have verified the migration.
+3. Open the new vault and restore the export using the old vault's
+   passphrase and the file recovery key. The import must fit the new
+   vault's configured layout. New vaults use A/B mode, and the desktop apps
+   offer no switch to single-bank mode. Match the expected live entry count,
+   then lock, unlock and check that the entries open.
+4. Create a fresh encrypted backup and rebuild any backup YubiKeys from the
+   new vault. Old cards and exports still protect their historical contents
+   with their old PIN and KDF. Retire them according to your backup needs.
+
+ID 3 cards and exports require a build supporting ID 3. The app does not
+rewrite a live card's PIN during the migration.
 
 ### 13.2 Plaintext (behind a typed confirmation and a warning)
 
 - CSV, Chrome-compatible: `name,url,username,password,note`, plus an optional
   `otpauth` column. Import also accepts the 1Password and Bitwarden CSV column
   names.
+- CSV export writes every saved Website for each live login. The quoted
+  `url` cell separates addresses with line breaks. Standard saved hostnames
+  become HTTPS URLs and exact WebsiteOrigin values keep their ports.
+  Some third-party importers expect a single URL per cell. The 99passwords
+  JSON export retains all entry fields.
+
 - JSON (own schema, `"format":"99p-v1"`), lossless.
   `{"format":"99p-v1","exported_at":n,"entries":[{"id":"<16 hex>","kind":"login|card|note|custom|identity",
   "name","hosts":[],"created_at","updated_at","deleted","fields":[{"kind":"username|password|totp|card_number|
@@ -705,6 +781,43 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
 - Written by a small encoder in the core (no serde). Files are created 0600,
   and the UI recommends deleting them afterwards.
 
+### 13.3 Bitwarden login JSON (import only)
+
+- The macOS and Windows apps import Bitwarden plain JSON or **Password
+  protected** encrypted JSON without network access. An **Account
+  restricted** file requires its Bitwarden account or organisation key.
+  Re-export that file in one of the supported formats.
+- Encrypted exports derive 32 bytes from the export password as exact
+  UTF-8. For PBKDF2-HMAC-SHA256 (type 0), the salt is the bytes of its
+  string in the file. For Argon2id v1.3 (type 1), the salt is SHA-256 of
+  those bytes. Derive the AES-256 and HMAC-SHA256 keys by HKDF-SHA256
+  Expand from the 32-byte key with `enc` and `mac` as the respective
+  info strings. Both the validation string and export payload use
+  `2.<base64 IV>|<base64 ciphertext>|<base64 MAC>`. Verify HMAC over
+  IV and ciphertext before decrypting AES-CBC and removing PKCS#7
+  padding. Decrypted export bytes stay in memory.
+- Limit input to 16 MiB. Before derivation enforce PBKDF2 iteration
+  counts from 5,000 to 2,000,000 or Argon2id settings of 2–10 passes,
+  16–1,024 MiB and 1–16 lanes.
+- Map login names, usernames, passwords, supported TOTP codes, notes
+  and text, hidden and boolean fields. Default, base-domain and host URI rules
+  can produce multiple Website values per login. Use exact hostnames for
+  standard HTTPS and exact WebsiteOrigin values for non-default HTTPS ports.
+  Paths, queries and fragments are omitted for these rules. Deduplicate equivalent
+  Website values while keeping different hostnames and ports distinct. Preserve
+  unsupported OTP strings and URIs with exact URL, prefix, regex or never rules,
+  non-web schemes or unrepresentable ports as protected custom fields.
+- Skip non-login, trashed, malformed, duplicate-ID and passkey-only
+  items. Passkeys, attachments, password history, organisation and
+  folder metadata do not transfer. A login with a Bitwarden UUID uses
+  the first eight bytes of SHA-256 interpreted as little-endian. Hash
+  `"99p/v1/bitwarden/item-id"` followed by the lowercased UUID text.
+  An item without an ID gets a random ID. Re-importing UUID-backed
+  items updates their matching 99passwords entries.
+- Apply the accepted items in one regular vault save after parsing and
+  authentication. Existing card capacity and stale-session checks still
+  apply. See the [Bitwarden export documentation](https://bitwarden.com/help/encrypted-export/).
+
 ## 14. Threat model (summary)
 
 | Attacker | Gets | Does not get |
@@ -712,7 +825,7 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
 | Steals the Mac, no YubiKey | favicon cache (opaque), prefs | anything in the vault |
 | Malware on the Mac, key plugged in, vault locked | **the ciphertext** (PIV data objects are readable without PIN) | `Z`: ECDH needs the PIN and a touch |
 | Same, vault unlocked | process memory, so everything (same-user code execution is out of scope); clipboard | |
-| Steals the YubiKey | ciphertext, unlimited touches, **255 passphrase guesses** checked by the card, then the vault on it is gone | `Z` for any guess the card refuses, so no offline guessing |
+| Steals the YubiKey | ciphertext, unlimited touches, **up to its configured limit of passphrase guesses** checked by the card, then the vault on it is gone | `Z` for any guess the card refuses, so no offline guessing |
 | Extracts the key from the chip (lab attack, firmware bug) | `Z`, then offline guessing at SHA-256 speed | nothing, if the passphrase is weak |
 | Network | nothing; the core has no network code | |
 
@@ -721,20 +834,18 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
    bank and every guess after that ran offline (ECDH is linear, so no public
    tweak to `E` can force one touch per guess). Now the PIN is derived from
    the passphrase and the key has PIN policy ALWAYS, so each guess must be
-   checked by the card, which blocks after 255 wrong ones. The touch still
+   checked by the card, which blocks after the configured number of consecutive wrong ones. The touch still
    defends against remote attackers, who can now neither touch nor know the
    PIN.
-2. **No PUK, no Argon2.** The PUK is blocked at provisioning, so nobody,
-   the owner included, can reset the PIN: the 255th wrong passphrase makes
-   the vault on that card unreadable for good (the app shows the count once
-   10 have been used). Backup keys and `.99p` exports are the only recovery.
-   With guessing capped at 255 by the card, Argon2 was dropped (§5.1). The
-   cost: if the card's secret is ever extracted from the chip, the
-   passphrase is all that remains and it can be guessed fast.
-3. `P` stays in the KEK (`HKDF(Z || P)`, unchanged): it costs nothing, keeps
-   the bank and `.99p` formats stable, and means `Z` alone does not open
+2. **Blocked PUK and memory-hard derivation.** Provisioning blocks the PUK,
+   so exhausting the card's PIN attempts makes that copy unusable. Recover
+   from a backup key or an encrypted backup. New vaults use Argon2id to
+   raise the cost of an offline guess when the necessary key material is
+   available. Legacy vaults still use their original HKDF derivation.
+3. `P` stays in the KEK (`HKDF(Z || P)`). Obtaining `Z` alone does not open
    the vault.
-4. **Denial of service**: anyone holding the card can make 255 wrong guesses,
+
+4. **Denial of service**: anyone holding the card can exhaust the configured PIN retry limit,
    which blocks the PIN, and reset the PIV application, which destroys the
    vault. Mitigation: synced backup keys and `.99p` exports.
 5. Writing objects needs the management key, which only exists inside the
@@ -744,8 +855,8 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
    PIN. That gives it future ECDH (with a touch), but not `P`, since the PIN
    is one-way from `P` and `P` is never sent to the card.
 7. Phishing: the host shown in the panel comes from the browser's tab URL
-   through the service worker, and entries match only exact hosts or parent
-   domains (§6.6).
+   through the service worker. Autofill is limited to the entry’s explicitly
+   saved HTTPS hosts and the original document and form (§12.2).
 8. Clipboard: copies are marked `org.nspasteboard.ConcealedType` and
    `TransientType`, and cleared after `clipboard_clear_secs` if `changeCount`
    has not changed.
@@ -764,7 +875,7 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
    policy is offered on the firmware (we use ALWAYS).
 5. Management key default and algorithm on fw 5.7 (AES-192) versus 5.4 to 5.6
    (3DES), and metadata `05` default flag.
-6. SET PIN RETRIES 255 / 1 and blocking the PUK with one wrong try, then
+6. SET PIN RETRIES with the selected PIN retry limit and one PUK try and blocking the PUK with one wrong try, then
    VERIFY and ECDH with PIN policy ALWAYS (fw 5.7.4).
 7. Speed of a full 24 KB save (8 chained PUT DATA plus read-back) and of an
    unlock including the touch.

@@ -49,15 +49,20 @@ everything else it already does for you. So 99passwords puts the vault there.
 - A Chrome extension (Edge works too on Windows) that fills logins on the
   right site, through the app.
 - Clone your vault to a second YubiKey, or export an encrypted backup file.
-- CSV/JSON import and export, to move in from another password manager or out.
+- CSV/JSON import and export, including plain or password-protected Bitwarden login JSON.
+- Choose A/B or single-bank storage during setup or under **Settings → Vault
+  storage**. A/B is the default and can recover from interrupted saves.
+  Single bank increases the ciphertext limit from 23 KiB to 47 KiB, subject
+  to available space on the key. Save an encrypted backup before changing
+  modes.
 
 ## How it works
 
 - Your vault is encrypted and stored in the YubiKey's memory, nowhere else.
 - Opening it needs two things at once: your master password and a touch of
   the key. Someone with only one of them gets nothing.
-- The YubiKey itself checks each password attempt and locks after 255 wrong
-  ones, so nobody can sit and guess, not even with the key in hand.
+- The YubiKey enforces the failed password limit. Choose 1–255 attempts
+  during setup or when cloning to a fresh key. Setup defaults to 255.
 - The vault is encrypted with ChaCha20-Poly1305, a widely used standard
   (RFC 8439) that also protects TLS 1.3 and WireGuard. It is fast and safe
   on any CPU.
@@ -134,7 +139,10 @@ fine without it.
 That's it: the app connects Chrome to your vault by itself every time it
 starts, so there is nothing else to set up. Keep the app running, unlock it,
 and on a login page click the 99passwords icon in the field (or press
-Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill.
+Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill. Save an exact hostname
+for standard HTTPS. For a non-default port, save the full HTTPS origin,
+for example `https://example.com:8443`. Update every app that writes the vault
+before using custom-port Websites.
 
 More details: [`macos/README.md`](macos/README.md) and
 [`windows/README.md`](windows/README.md) for the apps and
