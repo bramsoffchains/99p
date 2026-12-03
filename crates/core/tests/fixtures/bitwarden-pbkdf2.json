@@ -1,0 +1,9 @@
+{
+  "encrypted": true,
+  "passwordProtected": true,
+  "salt": "AAECAwQFBgcICQoLDA0ODw==",
+  "kdfType": 0,
+  "kdfIterations": 100000,
+  "encKeyValidation_DO_NOT_EDIT": "2.EREREREREREREREREREREQ==|dbW25LUwQylpJUc0zRZlGX9FGkR6RerbmiXgcZ0+0bvpOYgD19pRYcDnYJ4u7wqu|M0v1Gb9JpU0NgzAjEKzW79CMjayndr6dqHNE5ukRcLc=",
+  "data": "2.FxcXFxcXFxcXFxcXFxcXFw==|uk9zyM7aOyNG7jRUQVs0cPL8tyx5Dmw2tBhwB1ZziKVGPeLx/RBssH78yG1Nx3hCKJqvQ2ExDvRu44qa5ovJRy4pmDGe4FAXeZfYE8Mbt8sL1SUe8xKetjHAYBcXorJVHvSWP+W/H3Z41YsmaKgSrgqdGaV1gSQebyhUy44zs5F2PgK3cfq9bv5D+tr1T+82wDsATxy9tG38TGtnSLNsAXaQkpOVueKNdJ2x53zc6Vq8Oa1uUlWBmPHyeJ895QP+xJ9gUDKNVG/QuZGIIXwp8YBwFFuRgOAbnyqXvNrewAhR/ZVqxrkw7AhOzj54V3nLfK/ZPrfQVd/odI5+gqnofg==|q0Sxx9DPhJ2i29GBfkTlEvNQ85TBa5gC9ZcgmFRHNbk="
+}

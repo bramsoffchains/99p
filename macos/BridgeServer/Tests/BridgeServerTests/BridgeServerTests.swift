@@ -68,7 +68,7 @@ final class Client {
 
     @Test func testFillRequestValidation() {
         let base: [String: Any] = ["v": 1, "type": "fill_request", "req_id": "r1", "mode": "login",
-                                   "host": "GitHub.com.", "origin": "https://github.com"]
+                                   "host": "github.com", "origin": "https://github.com"]
         let r = FillRequest(base)
         XCTAssertEqual(r?.host, "github.com")
         XCTAssertEqual(r?.mode, .login)
@@ -90,6 +90,10 @@ final class Client {
         picked["entry_id"] = "42; drop"
         XCTAssertNil(FillRequest(picked)?.entryId)
 
+        for origin in ["http://github.com", "https://github.com:8443", "https://github.com./", "https://github.com/login"] {
+            var invalid = base; invalid["origin"] = origin
+            XCTAssertNil(FillRequest(invalid))
+        }
         var spoof = base; spoof["host"] = "github.com.evil.net"
         XCTAssertNil(FillRequest(spoof))
         var idMode = base; idMode["mode"] = "identity"

@@ -34,7 +34,7 @@ public sealed class VaultException : Exception
     static string Describe(P99Status code, string detail) => code switch
     {
         P99Status.CardRemoved => "The YubiKey was removed.",
-        P99Status.Capacity => "The vault is full: this would not fit on the YubiKey.",
+        P99Status.Capacity => detail.Length == 0 ? "This save exceeds the vault’s storage limit." : detail,
         P99Status.MgmtKey => "This YubiKey has a custom PIV management key.",
         P99Status.Decrypt => "Wrong master password, or a different YubiKey.",
         P99Status.NoVault => "No vault on this YubiKey.",
@@ -292,12 +292,12 @@ public sealed unsafe class Session
         return new Session(p, reader);
     }
 
-    public static Session Provision(string reader, string passphrase, string label)
+    public static Session Provision(string reader, string passphrase, string label, bool singleBank = false)
     {
         IntPtr s = IntPtr.Zero;
         Vault.WithPassphrase(passphrase, (b, n) =>
         {
-            Vault.Check(Native.p99_provision(reader, (byte*)b, n, label, out s));
+            Vault.Check(Native.p99_provision_with_bank_mode(reader, (byte*)b, n, label, singleBank, out s));
             return true;
         });
         return new Session(s, reader);
@@ -370,6 +370,8 @@ public sealed unsafe class Session
         Vault.Check(Native.p99_capacity(ptr, out var b));
         return Vault.TakeJson<Capacity>(b);
     }
+
+    public void SetSingleBank(bool singleBank) => Vault.Check(Native.p99_set_single_bank(ptr, singleBank));
 
     // MARK: favicons (SPEC §10)
 
@@ -451,5 +453,19 @@ public sealed unsafe class Session
             Vault.Check(Native.p99_import_plain(ptr, p, (nuint)data.Length, out var b));
             return Vault.TakeJson<ImportResult>(b);
         }
+    }
+
+    public ImportResult ImportBitwarden(byte[] data, string exportPassword)
+    {
+        var password = Encoding.UTF8.GetBytes(exportPassword);
+        try
+        {
+            fixed (byte* p = data, pass = password)
+            {
+                Vault.Check(Native.p99_import_bitwarden(ptr, p, (nuint)data.Length, pass, (nuint)password.Length, out var b));
+                return Vault.TakeJson<ImportResult>(b);
+            }
+        }
+        finally { Array.Clear(password); }
     }
 }

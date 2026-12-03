@@ -189,12 +189,14 @@ final class AppModel: ObservableObject {
         pinTriesLeft = try? await vault.run { try s.pinTriesLeft() }
     }
 
-    func provision(_ card: CardInfo, passphrase: String, label: String) {
+    func provision(_ card: CardInfo, passphrase: String, label: String, singleBank: Bool) {
         busy = true
         error = nil
         Task {
             do {
-                let s = try await vault.run { try Session.provision(card.id, passphrase: passphrase, label: label) }
+                let s = try await vault.run {
+                    try Session.provision(card.id, passphrase: passphrase, label: label, singleBank: singleBank)
+                }
                 closeSession()
                 attach(s)
                 cards = (try? Vault.listCards()) ?? []
@@ -207,6 +209,31 @@ final class AppModel: ObservableObject {
                 show(error)
             }
             busy = false
+        }
+    }
+
+    func setSingleBank(_ singleBank: Bool) {
+        guard let s = session, screen == .unlocked, !busy else { return }
+        busy = true
+        error = nil
+        touch()
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await vault.run {
+                    try s.setSingleBank(singleBank)
+                    return try s.capacity()
+                }
+                guard session === s, screen == .unlocked else { return }
+                capacity = updated
+                flash(singleBank ? "Single-bank storage enabled" : "A/B storage enabled")
+            } catch {
+                if !singleBank, (error as? VaultError)?.isCapacity == true {
+                    self.error = "The vault could not fit in A/B mode."
+                } else {
+                    show(error)
+                }
+            }
         }
     }
 
@@ -241,7 +268,7 @@ final class AppModel: ObservableObject {
             }
             entries = list
             // Identities fit any site, so an identity fill lists them all.
-            fillMatches = fill?.mode == .identity ? list.filter { $0.kind == EntryKind.identity } : matches
+            fillMatches = fill.map { request in (request.mode == .identity ? list : matches).filter { allowsFill($0, request) } } ?? []
             capacity = cap
             let hosts = Set(list.compactMap(\.hosts.first))
             let loaded: [String: Data] = try await vault.run {
@@ -291,7 +318,7 @@ final class AppModel: ObservableObject {
     func matchingLogins(_ host: String) async -> [EntryInfo] {
         guard screen == .unlocked, let s = session else { return [] }
         let found = (try? await vault.run { try s.entries(host: host) }) ?? []
-        return found.filter { $0.kind == EntryKind.login }
+        return found.filter { $0.kind == EntryKind.login && $0.hosts.contains(host) }
     }
 
     /// For identity fields in the extension's dropdown: every identity.
@@ -317,9 +344,15 @@ final class AppModel: ObservableObject {
         if case .edit = route { route = .list }
     }
 
+    private func allowsFill(_ entry: EntryInfo, _ request: FillRequest) -> Bool {
+        if request.mode == .identity { return entry.kind == EntryKind.identity }
+        return entry.kind == EntryKind.login && entry.hosts.contains(request.host)
+            && (request.mode != .totp || entry.has_totp)
+    }
+
     /// Sends the chosen entry's credentials to the page and closes the panel.
     func completeFill(_ e: EntryInfo) {
-        guard let req = fill, let reply = fillReply else { return }
+        guard let req = fill, let reply = fillReply, allowsFill(e, req) else { return }
         fill = nil
         fillReply = nil
         Task {
@@ -353,7 +386,7 @@ final class AppModel: ObservableObject {
     var filtered: [EntryInfo] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return entries }
-        return entries.filter { e in
+        return (fill == nil ? entries : fillMatches).filter { e in
             e.name.lowercased().contains(q) || e.hosts.contains { $0.contains(q) }
                 || (e.username?.lowercased().contains(q) ?? false)
         }
@@ -415,7 +448,9 @@ final class AppModel: ObservableObject {
                 fill = nil
                 fillReply = nil
                 hidePanel()
-            } else if draft.id == nil, let reply = fillReply, fill?.mode != .totp, fill?.mode != .identity {
+            } else if draft.id == nil, let reply = fillReply, let request = fill,
+                      (request.mode == .login || request.mode == .signup),
+                      draft.kind == EntryKind.login, draft.hosts.contains(request.host) {
                 let value = { (k: Int) in draft.fields.first { $0.kind == k }?.value }
                 reply(.fill(username: value(FieldKind.username), password: value(FieldKind.password), totp: nil))
                 fill = nil
@@ -557,16 +592,31 @@ final class AppModel: ObservableObject {
     }
 
     func importPlain(_ url: URL) async -> ImportResult? {
+        await importFile { s in
+            var data = try Data(contentsOf: url)
+            defer { data.resetBytes(in: 0..<data.count) }
+            return try s.importPlain(data)
+        }
+    }
+
+    func importBitwarden(_ url: URL, exportPassword: String) async -> ImportResult? {
+        await importFile { s in
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            var data = try file.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
+            defer { data.resetBytes(in: 0..<data.count) }
+            return try s.importBitwarden(data, exportPassword: exportPassword)
+        }
+    }
+
+    private func importFile(_ read: @escaping (Session) throws -> ImportResult) async -> ImportResult? {
         guard let s = session, !busy else { return nil }
         touch()
         busy = true
         error = nil
         defer { busy = false }
         do {
-            var data = try Data(contentsOf: url)
-            defer { data.resetBytes(in: 0..<data.count) }
-            let input = data
-            let r = try await vault.run { try s.importPlain(input) }
+            let r = try await vault.run { try read(s) }
             await reload()
             return r
         } catch {

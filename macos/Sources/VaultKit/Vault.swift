@@ -20,12 +20,13 @@ public struct VaultError: Error, Equatable, LocalizedError {
 
     public var isCardRemoved: Bool { code == P99_ERR_CARD_REMOVED.rawValue }
     public var isLocked: Bool { code == P99_ERR_LOCKED.rawValue }
+    public var isCapacity: Bool { code == P99_ERR_CAPACITY.rawValue }
     public var isWrongPin: Bool { code == P99_ERR_WRONG_PIN.rawValue }
 
     public var errorDescription: String? {
         switch P99Status(rawValue: code) {
         case P99_ERR_CARD_REMOVED: return "The YubiKey was removed."
-        case P99_ERR_CAPACITY: return "The vault is full: this would not fit on the YubiKey."
+        case P99_ERR_CAPACITY: return detail.isEmpty ? "This save exceeds the vault’s storage limit." : detail
         case P99_ERR_MGMT_KEY: return "This YubiKey has a custom PIV management key."
         case P99_ERR_DECRYPT: return "Wrong master password, or a different YubiKey."
         case P99_ERR_NO_VAULT: return "No vault on this YubiKey."
@@ -253,10 +254,10 @@ public final class Session {
     }
 
     /// The passphrase is NFC-normalised here, as SPEC §5.1 requires.
-    public static func provision(_ reader: String, passphrase: String, label: String) throws -> Session {
+    public static func provision(_ reader: String, passphrase: String, label: String, singleBank: Bool = false) throws -> Session {
         var p: OpaquePointer?
         try withBytes(passphrase.precomposedStringWithCanonicalMapping) { b, n in
-            try check(p99_provision(reader, b, n, label, &p))
+            try check(p99_provision_with_bank_mode(reader, b, n, label, singleBank, &p))
         }
         return Session(p!, reader: reader)
     }
@@ -341,6 +342,10 @@ public final class Session {
         try JSONDecoder().decode(Capacity.self, from: take { p99_capacity(ptr, $0) })
     }
 
+    public func setSingleBank(_ singleBank: Bool) throws {
+        try check(p99_set_single_bank(ptr, singleBank))
+    }
+
     // MARK: backup keys
 
     public func knownKeys() throws -> KnownKeys {
@@ -404,5 +409,14 @@ public final class Session {
             try take { p99_import_plain(ptr, b.bindMemory(to: UInt8.self).baseAddress, b.count, $0) }
         }
         return try JSONDecoder().decode(ImportResult.self, from: json)
+    }
+
+    public func importBitwarden(_ data: Data, exportPassword: String) throws -> ImportResult {
+        let result = try withBytes(exportPassword) { pass, length in
+            try data.withUnsafeBytes { b in
+                try take { p99_import_bitwarden(ptr, b.bindMemory(to: UInt8.self).baseAddress, b.count, pass, length, $0) }
+            }
+        }
+        return try JSONDecoder().decode(ImportResult.self, from: result)
     }
 }

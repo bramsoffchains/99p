@@ -63,3 +63,16 @@ the screens, saves each as a PNG and quits.
 
 The app is not code-signed yet, so SmartScreen warns on first run (More info,
 Run anyway).
+
+## Vault storage
+
+Choose **A/B** or **Single bank** on the **Create your vault** screen, or
+unlock an existing vault and open **Settings → Vault storage**. Select the
+new mode and confirm the change to write it to the YubiKey.
+
+A/B is the default. It allows recovery from an interrupted save and holds
+up to 23 KiB of ciphertext. Single bank holds up to 47 KiB, subject to
+available key storage. An interrupted single-bank save can make the vault
+unreadable. Save an encrypted backup before changing modes and keep the
+YubiKey connected until the operation finishes. A vault that exceeds the
+A/B layout stays in single-bank mode if you request A/B.
