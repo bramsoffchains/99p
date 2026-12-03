@@ -45,6 +45,8 @@ pub enum FieldKind {
     /// State, province or region.
     Region = 0x27,
     Country = 0x28,
+    /// Explicit HTTPS origin for browser fills on a non-default port.
+    WebsiteOrigin = 0x29,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +229,7 @@ impl FieldKind {
             0x26 => Postcode,
             0x27 => Region,
             0x28 => Country,
+            0x29 => WebsiteOrigin,
             _ => return None,
         })
     }

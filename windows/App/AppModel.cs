@@ -215,14 +215,14 @@ public sealed class AppModel
         Notify();
     }
 
-    public async void Provision(CardInfo card, string passphrase, string label)
+    public async void Provision(CardInfo card, string passphrase, string label, bool singleBank)
     {
         Busy = true;
         Error = null;
         Notify();
         try
         {
-            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label));
+            var s = await vault.Run(() => Session.Provision(card.Id, passphrase, label, singleBank));
             CloseSession();
             Attach(s);
             Cards = await vault.Run(Vault.ListCards);
@@ -234,6 +234,32 @@ public sealed class AppModel
         catch (Exception e) { Show(e); }
         Busy = false;
         Notify(true);
+    }
+
+    public async void SetSingleBank(bool singleBank)
+    {
+        if (session is not { } s || Screen != Screen.Unlocked || Busy) return;
+        Busy = true;
+        Error = null;
+        Touch();
+        Notify();
+        try
+        {
+            var updated = await vault.Run(() =>
+            {
+                s.SetSingleBank(singleBank);
+                return s.Capacity();
+            });
+            if (session != s || Screen != Screen.Unlocked) return;
+            Capacity = updated;
+            Flash(singleBank ? "Single-bank storage enabled" : "A/B storage enabled");
+        }
+        catch (VaultException e) when (!singleBank && e.Code == P99Status.Capacity)
+        {
+            Error = "The vault could not fit in A/B mode.";
+        }
+        catch (Exception e) { Show(e); }
+        finally { Busy = false; Notify(); }
     }
 
     public void Lock()
@@ -281,7 +307,8 @@ public sealed class AppModel
             });
             Entries = list;
             // Identities fit any site, so an identity fill lists them all.
-            FillMatches = identity ? list.Where(e => e.Kind == EntryKind.Identity).ToList() : matches;
+            FillMatches = Fill is { } request
+                ? (identity || request.Site.HasExplicitPort ? list : matches).Where(e => AllowsFill(e, request)).ToList() : new();
             Capacity = cap;
             Icons = icons;
         }
@@ -355,7 +382,8 @@ public sealed class AppModel
                     reply(new FillReply.Identity(IdentityFields(draft.Fields.Select(f => (f.Kind, (string?)f.Value)))));
                     EndFill();
                 }
-                else if (req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup)
+                else if ((req.Mode is FillRequest.Kind.Login or FillRequest.Kind.Signup) && draft.Kind == EntryKind.Login &&
+                         req.Site.Matches(draft.Hosts, draft.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin).Select(f => f.Value)))
                 {
                     reply(new FillReply.Fill(Value(FieldKind.Username), Value(FieldKind.Password), null));
                     EndFill();
@@ -404,7 +432,8 @@ public sealed class AppModel
         FillMatches = new();
         // Picked in the field dropdown: fill that login (if it really is one
         // of this site's logins) or identity without the panel.
-        if (request.EntryId is { } id && request.Mode is FillRequest.Kind.Login or FillRequest.Kind.Identity && Screen == Screen.Unlocked)
+        if (request.EntryId is { } id && request.Mode is (FillRequest.Kind.Login or FillRequest.Kind.Username or FillRequest.Kind.Identity)
+            && Screen == Screen.Unlocked)
         {
             _ = PickDirect(request, id);
             return;
@@ -420,7 +449,7 @@ public sealed class AppModel
 
     async Task PickDirect(FillRequest request, string id)
     {
-        var picks = request.Mode == FillRequest.Kind.Identity ? await Identities() : await MatchingLogins(request.Host);
+        var picks = request.Mode == FillRequest.Kind.Identity ? await Identities() : await MatchingLogins(request.Site);
         if (Fill?.ReqId != request.ReqId) return;
         if (picks.FirstOrDefault(e => e.Id == id) is { } e) CompleteFill(e);
         else
@@ -433,12 +462,16 @@ public sealed class AppModel
     }
 
     /// The logins for `host`, best match first (toolbar dot, field dropdown).
-    public async Task<List<EntryInfo>> MatchingLogins(string host)
+    public async Task<List<EntryInfo>> MatchingLogins(BrowserSite site)
     {
         if (Screen != Screen.Unlocked || session is not { } s) return new();
-        try { return (await vault.Run(() => s.Entries(host))).Where(e => e.Kind == EntryKind.Login).ToList(); }
+        try { return (await vault.Run(() => s.Entries(site.HasExplicitPort ? null : site.Host))).Where(e => MatchesLogin(e, site)).ToList(); }
         catch { return new(); }
     }
+
+    static bool MatchesLogin(EntryInfo entry, BrowserSite site) =>
+        entry.Kind == EntryKind.Login && site.Matches(entry.Hosts,
+            entry.Fields.Where(f => f.Kind == FieldKind.WebsiteOrigin).Select(f => f.Value).OfType<string>());
 
     public async Task<List<EntryInfo>> Identities()
     {
@@ -466,16 +499,23 @@ public sealed class AppModel
         Notify(true);
     }
 
+    static bool AllowsFill(EntryInfo entry, FillRequest request) =>
+        request.Mode == FillRequest.Kind.Identity ? entry.Kind == EntryKind.Identity :
+        MatchesLogin(entry, request.Site)
+            && (request.Mode != FillRequest.Kind.Totp || entry.HasTotp);
+
     /// Sends the chosen entry's credentials to the page and closes the panel.
     public async void CompleteFill(EntryInfo e)
     {
-        if (Fill is not { } req || fillReply is not { } reply) return;
+        if (Fill is not { } req || fillReply is not { } reply || !AllowsFill(e, req)) return;
         Fill = null;
         fillReply = null;
         if (req.Mode == FillRequest.Kind.Identity)
             reply(new FillReply.Identity(IdentityFields(e.Fields.Select(f => (f.Kind, f.Value)))));
         else if (req.Mode == FillRequest.Kind.Totp)
             reply(new FillReply.Fill(null, null, (await Totp(e))?.Code));
+        else if (req.Mode == FillRequest.Kind.Username)
+            reply(new FillReply.Fill(e.Username, null, null));
         else
         {
             var pw = e.Fields.FindIndex(f => f.Kind == FieldKind.Password);
@@ -619,7 +659,7 @@ public sealed class AppModel
         finally { Busy = false; Notify(); }
     }
 
-    public async Task<ImportResult?> ImportPlain(string path)
+    public async Task<ImportResult?> ImportFile(string path, string? bitwardenPassword = null)
     {
         if (session is not { } s || Busy) return null;
         Touch();
@@ -628,10 +668,14 @@ public sealed class AppModel
         Notify();
         try
         {
-            var data = await File.ReadAllBytesAsync(path);
+            var data = bitwardenPassword == null
+                ? await File.ReadAllBytesAsync(path)
+                : await ReadBitwardenExport(path);
             try
             {
-                var r = await vault.Run(() => s.ImportPlain(data));
+                var r = await vault.Run(() => bitwardenPassword == null
+                    ? s.ImportPlain(data)
+                    : s.ImportBitwarden(data, bitwardenPassword));
                 await Reload();
                 return r;
             }
@@ -639,6 +683,24 @@ public sealed class AppModel
         }
         catch (Exception e) { Show(e); return null; }
         finally { Busy = false; Notify(); }
+    }
+
+    static async Task<byte[]> ReadBitwardenExport(string path)
+    {
+        await using var file = File.OpenRead(path);
+        long size = file.Length;
+        if (size > 16 * 1024 * 1024) throw new InvalidDataException("Bitwarden JSON files must be at most 16 MiB.");
+        var data = new byte[(int)size];
+        try
+        {
+            await file.ReadExactlyAsync(data);
+            return data;
+        }
+        catch
+        {
+            Array.Clear(data);
+            throw;
+        }
     }
 
     /// The short confirmation at the bottom of the panel.

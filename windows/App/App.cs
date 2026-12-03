@@ -118,21 +118,29 @@ sealed class BridgeHandler : IBridgeDelegate
         }
     }
 
+    public void OpenPanel(Action<bool> reply) => Main.BeginInvoke(() =>
+    {
+        if (Model is not { } m) { reply(false); return; }
+        m.ShowPanel();
+        reply(true);
+    });
+
     public void Fill(FillRequest request, Action<FillReply> reply) => Main.BeginInvoke(() =>
     {
         if (Model == null) reply(new FillReply.Error("unavailable"));
         else Model.BeginFill(request, reply);
     });
 
-    public void HasMatch(string host, Action<List<LoginSummary>, List<LoginSummary>, bool> reply) => Main.BeginInvoke(async () =>
+    public void HasMatch(BrowserSite site, Action<List<LoginSummary>, List<LoginSummary>, bool> reply) => Main.BeginInvoke(async () =>
     {
         if (Model is not { Screen: Screen.Unlocked } m)
         {
             reply(new(), new(), true);
             return;
         }
-        var logins = (await m.MatchingLogins(host)).Select(e => new LoginSummary(e.Id, e.Name, e.Username)).ToList();
-        var ids = (await m.Identities()).Select(e => new LoginSummary(e.Id, e.Name, null)).ToList();
+        var logins = (await m.MatchingLogins(site)).Select(e => new LoginSummary(e.Id, e.Name, e.Username)).ToList();
+        List<LoginSummary> ids = site.HasExplicitPort ? new() :
+            (await m.Identities()).Select(e => new LoginSummary(e.Id, e.Name, null)).ToList();
         reply(logins, ids, false);
     });
 
