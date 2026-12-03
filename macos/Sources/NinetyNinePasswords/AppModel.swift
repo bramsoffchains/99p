@@ -12,6 +12,7 @@ final class AppModel: ObservableObject {
         case setup(CardInfo)
         case locked
         case unlocked
+        case resettingPiv
     }
 
     enum Route: Hashable {
@@ -43,10 +44,8 @@ final class AppModel: ObservableObject {
     @Published var icons: [String: NSImage] = [:]
     /// Short confirmation shown at the bottom of the panel ("Password copied").
     @Published var toast: String?
-    /// Wrong passphrases the open YubiKey still accepts before it blocks.
-    @Published var pinTriesLeft: Int?
-    /// Tries left at or below which the count is shown: 255 - 10 wrong.
-    static let showTriesBelow = 245
+    @Published var passwordAttempts: PasswordAttempts?
+    @Published var resetTarget: CardInfo?
     /// YubiKeys holding this vault, for the backup screen.
     @Published var knownKeys: KnownKeys?
     private var fillReply: ((FillReply) -> Void)?
@@ -91,11 +90,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func refreshCards() {
+    var currentCard: CardInfo? {
+        if case .setup(let card) = screen { return card }
+        return cards.first { $0.id == session?.reader }
+    }
+
+    func refreshCards(prefer preferred: CardInfo? = nil) {
         cards = (try? Vault.listCards()) ?? []
         if let s = session, cards.contains(where: { $0.id == s.reader }) { return }
         closeSession()
-        if let card = cards.first(where: { $0.has_vault }) {
+        if let preferred, let card = cards.first(where: { $0.serial == preferred.serial }) {
+            open(card)
+        } else if let card = cards.first(where: { $0.has_vault }) {
             open(card)
         } else if let card = cards.first {
             screen = .setup(card)
@@ -111,7 +117,7 @@ final class AppModel: ObservableObject {
             let s = try Session.open(card.id)
             attach(s)
             screen = .locked
-            Task { await refreshPinTries() }
+            Task { await refreshPasswordAttempts() }
         } catch {
             show(error)
         }
@@ -133,12 +139,13 @@ final class AppModel: ObservableObject {
     private func closeSession() {
         guard let s = session else { return }
         session = nil
-        pinTriesLeft = nil
+        passwordAttempts = nil
         entries = []
         vault.queue.async { s.close() }
     }
 
     func cardRemoved() {
+        guard screen != .resettingPiv else { return }
         // The FFI already locked and wiped the session.
         cancelFill(reqId: nil, notify: true)
         icons = [:]
@@ -151,6 +158,41 @@ final class AppModel: ObservableObject {
         closeSession()
         refreshCards()
         if case .unlocked = screen { screen = .locked }
+    }
+
+    func resetPiv(_ card: CardInfo) {
+        guard !busy, currentCard == card else {
+            error = "The selected YubiKey changed. Check the connected key and try again."
+            return
+        }
+        let active = session
+        busy = true
+        lock()
+        error = nil
+        screen = .resettingPiv
+        Task {
+            let failure: Error?
+            do {
+                try await vault.run {
+                    if let active {
+                        try active.resetPiv(expectedSerial: card.serial)
+                    } else {
+                        let temporary = try Session.open(card.id)
+                        defer { temporary.close() }
+                        try temporary.resetPiv(expectedSerial: card.serial)
+                    }
+                }
+                failure = nil
+            } catch { failure = error }
+            closeSession()
+            // Close the PC/SC handle before listing again, or the card list
+            // will still treat the active reader as holding a vault.
+            _ = try? await vault.run { }
+            refreshCards(prefer: card)
+            busy = false
+            if let failure { show(failure) }
+            else { flash("YubiKey PIV reset complete") }
+        }
     }
 
     // MARK: lock / unlock
@@ -166,35 +208,32 @@ final class AppModel: ObservableObject {
                 screen = .unlocked
                 route = fill?.mode == .signup ? .edit(nil, kind: EntryKind.login) : .list
                 touch()
+                await refreshPasswordAttempts()
                 await reload()
             } catch {
                 show(error)
-                await refreshPinTries()
-                if (error as? VaultError)?.isWrongPin == true {
-                    // The count only shows after 10 wrong tries (of 255).
-                    if let n = pinTriesLeft, n <= Self.showTriesBelow {
-                        self.error = "Wrong master password. \(n) \(n == 1 ? "try" : "tries") left before this YubiKey blocks."
-                    } else {
-                        self.error = "Wrong master password."
-                    }
-                }
+                await refreshPasswordAttempts()
             }
             busy = false
             touchPrompt = false
         }
     }
 
-    func refreshPinTries() async {
-        guard let s = session else { pinTriesLeft = nil; return }
-        pinTriesLeft = try? await vault.run { try s.pinTriesLeft() }
+    func refreshPasswordAttempts() async {
+        guard let s = session else { return }
+        let attempts = try? await vault.run { try s.passwordAttempts() }
+        if session === s { passwordAttempts = attempts }
     }
 
-    func provision(_ card: CardInfo, passphrase: String, label: String) {
+    func provision(_ card: CardInfo, passphrase: String, label: String, singleBank: Bool, pinAttempts: UInt8) {
         busy = true
         error = nil
         Task {
             do {
-                let s = try await vault.run { try Session.provision(card.id, passphrase: passphrase, label: label) }
+                let s = try await vault.run {
+                    try Session.provision(card.id, passphrase: passphrase, label: label,
+                                          singleBank: singleBank, pinAttempts: pinAttempts)
+                }
                 closeSession()
                 attach(s)
                 cards = (try? Vault.listCards()) ?? []
@@ -202,11 +241,37 @@ final class AppModel: ObservableObject {
                 // Offer the Chrome extension once the vault exists (hidden for now).
                 route = ExtensionSetupView.enabled ? .extensionSetup : .list
                 touch()
+                await refreshPasswordAttempts()
                 await reload()
             } catch {
                 show(error)
             }
             busy = false
+        }
+    }
+
+    func setSingleBank(_ singleBank: Bool) {
+        guard let s = session, screen == .unlocked, !busy else { return }
+        busy = true
+        error = nil
+        touch()
+        Task {
+            defer { busy = false }
+            do {
+                let updated = try await vault.run {
+                    try s.setSingleBank(singleBank)
+                    return try s.capacity()
+                }
+                guard session === s, screen == .unlocked else { return }
+                capacity = updated
+                flash(singleBank ? "Single-bank storage enabled" : "A/B storage enabled")
+            } catch {
+                if !singleBank, (error as? VaultError)?.isCapacity == true {
+                    self.error = "The vault could not fit in A/B mode."
+                } else {
+                    show(error)
+                }
+            }
         }
     }
 
@@ -241,7 +306,9 @@ final class AppModel: ObservableObject {
             }
             entries = list
             // Identities fit any site, so an identity fill lists them all.
-            fillMatches = fill?.mode == .identity ? list.filter { $0.kind == EntryKind.identity } : matches
+            fillMatches = fill.map { request in
+                (request.mode == .identity || request.site.hasExplicitPort ? list : matches).filter { allowsFill($0, request) }
+            } ?? []
             capacity = cap
             let hosts = Set(list.compactMap(\.hosts.first))
             let loaded: [String: Data] = try await vault.run {
@@ -267,9 +334,9 @@ final class AppModel: ObservableObject {
         fillMatches = []
         // Picked in the field dropdown: fill that login (if it really is one
         // of this site's logins) or identity without the panel.
-        if let id = request.entryId, request.mode == .login || request.mode == .identity, screen == .unlocked {
+        if let id = request.entryId, request.mode == .login || request.mode == .username || request.mode == .identity, screen == .unlocked {
             Task {
-                let picks = request.mode == .identity ? await identities() : await matchingLogins(request.host)
+                let picks = request.mode == .identity ? await identities() : await matchingLogins(request.site)
                 if let e = picks.first(where: { $0.id == id }), fill?.reqId == request.reqId {
                     completeFill(e)
                 } else if fill?.reqId == request.reqId {
@@ -288,10 +355,15 @@ final class AppModel: ObservableObject {
     }
 
     /// For the extension's toolbar dot and field dropdown: the logins for `host`, best match first.
-    func matchingLogins(_ host: String) async -> [EntryInfo] {
+    func matchingLogins(_ site: BrowserSite) async -> [EntryInfo] {
         guard screen == .unlocked, let s = session else { return [] }
-        let found = (try? await vault.run { try s.entries(host: host) }) ?? []
-        return found.filter { $0.kind == EntryKind.login }
+        let found = (try? await vault.run { try s.entries(host: site.hasExplicitPort ? nil : site.host) }) ?? []
+        return found.filter { matchesLogin($0, site) }
+    }
+
+    private func matchesLogin(_ entry: EntryInfo, _ site: BrowserSite) -> Bool {
+        entry.kind == EntryKind.login && site.matches(hosts: entry.hosts,
+            origins: entry.fields.compactMap { $0.kind == FieldKind.websiteOrigin ? $0.value : nil })
     }
 
     /// For identity fields in the extension's dropdown: every identity.
@@ -317,9 +389,15 @@ final class AppModel: ObservableObject {
         if case .edit = route { route = .list }
     }
 
+    private func allowsFill(_ entry: EntryInfo, _ request: FillRequest) -> Bool {
+        if request.mode == .identity { return entry.kind == EntryKind.identity }
+        return matchesLogin(entry, request.site)
+            && (request.mode != .totp || entry.has_totp)
+    }
+
     /// Sends the chosen entry's credentials to the page and closes the panel.
     func completeFill(_ e: EntryInfo) {
-        guard let req = fill, let reply = fillReply else { return }
+        guard let req = fill, let reply = fillReply, allowsFill(e, req) else { return }
         fill = nil
         fillReply = nil
         Task {
@@ -327,6 +405,8 @@ final class AppModel: ObservableObject {
                 reply(.identity(identityFields(e.fields.map { (kind: $0.kind, value: $0.value) })))
             } else if req.mode == .totp {
                 reply(.fill(username: nil, password: nil, totp: await totp(e)?.code))
+            } else if req.mode == .username {
+                reply(.fill(username: e.username, password: nil, totp: nil))
             } else {
                 let pw = e.fields.firstIndex { $0.kind == FieldKind.password }
                 let password: String? = pw == nil ? nil : await reveal(e, field: pw!)
@@ -353,7 +433,7 @@ final class AppModel: ObservableObject {
     var filtered: [EntryInfo] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return entries }
-        return entries.filter { e in
+        return (fill == nil ? entries : fillMatches).filter { e in
             e.name.lowercased().contains(q) || e.hosts.contains { $0.contains(q) }
                 || (e.username?.lowercased().contains(q) ?? false)
         }
@@ -415,7 +495,10 @@ final class AppModel: ObservableObject {
                 fill = nil
                 fillReply = nil
                 hidePanel()
-            } else if draft.id == nil, let reply = fillReply, fill?.mode != .totp, fill?.mode != .identity {
+            } else if draft.id == nil, let reply = fillReply, let request = fill,
+                      (request.mode == .login || request.mode == .signup),
+                      draft.kind == EntryKind.login, request.site.matches(hosts: draft.hosts,
+                          origins: draft.fields.filter { $0.kind == FieldKind.websiteOrigin }.map(\.value)) {
                 let value = { (k: Int) in draft.fields.first { $0.kind == k }?.value }
                 reply(.fill(username: value(FieldKind.username), password: value(FieldKind.password), totp: nil))
                 fill = nil
@@ -458,14 +541,14 @@ final class AppModel: ObservableObject {
         return list.filter { $0.id != reader }
     }
 
-    func cloneTo(_ card: CardInfo, label: String) async -> Bool {
+    func cloneTo(_ card: CardInfo, label: String, pinAttempts: UInt8) async -> Bool {
         guard let s = session, !busy else { return false }
         touch()
         busy = true
         error = nil
         defer { busy = false }
         do {
-            try await vault.run { try s.cloneTo(card.id, label: label) }
+            try await vault.run { try s.cloneTo(card.id, label: label, pinAttempts: pinAttempts) }
             await loadKnownKeys()
             await reload()
             flash("Backup key ready")
@@ -557,16 +640,31 @@ final class AppModel: ObservableObject {
     }
 
     func importPlain(_ url: URL) async -> ImportResult? {
+        await importFile { s in
+            var data = try Data(contentsOf: url)
+            defer { data.resetBytes(in: 0..<data.count) }
+            return try s.importPlain(data)
+        }
+    }
+
+    func importBitwarden(_ url: URL, exportPassword: String) async -> ImportResult? {
+        await importFile { s in
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            var data = try file.read(upToCount: 16 * 1024 * 1024 + 1) ?? Data()
+            defer { data.resetBytes(in: 0..<data.count) }
+            return try s.importBitwarden(data, exportPassword: exportPassword)
+        }
+    }
+
+    private func importFile(_ read: @escaping (Session) throws -> ImportResult) async -> ImportResult? {
         guard let s = session, !busy else { return nil }
         touch()
         busy = true
         error = nil
         defer { busy = false }
         do {
-            var data = try Data(contentsOf: url)
-            defer { data.resetBytes(in: 0..<data.count) }
-            let input = data
-            let r = try await vault.run { try s.importPlain(input) }
+            let r = try await vault.run { try read(s) }
             await reload()
             return r
         } catch {

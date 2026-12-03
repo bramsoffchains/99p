@@ -33,8 +33,7 @@ pub const REF_PIN: u8 = 0x80;
 pub const REF_PUK: u8 = 0x81;
 pub const DEFAULT_PIN: &[u8] = b"123456";
 pub const DEFAULT_PUK: &[u8] = b"12345678";
-/// PIN tries set at provisioning (SPEC §8.1), the YubiKey maximum. There is
-/// no PUK: it is blocked, so the 255th wrong passphrase bricks the vault.
+/// Default PIN attempt limit at provisioning (SPEC §8.1), the YubiKey maximum.
 pub const PIN_RETRIES: u8 = 255;
 
 /// A PIN or PUK padded with 0xFF to 8 bytes, as PIV requires.
@@ -369,9 +368,10 @@ impl<C: SmartCard> Piv<C> {
         d.zeroize();
         match Self::pin_status(r?.1, "verify") {
             // The status word caps the count at 15; metadata has the real one.
-            Err(Error::WrongPin { .. }) => Err(Error::WrongPin {
-                tries_left: self.pin_tries_left()?,
-            }),
+            Err(Error::WrongPin { .. }) => match self.pin_tries_left()? {
+                0 => Err(Error::PinBlocked),
+                tries_left => Err(Error::WrongPin { tries_left }),
+            },
             r => r,
         }
     }
@@ -388,18 +388,29 @@ impl<C: SmartCard> Piv<C> {
     /// status word holds only 4 bits, so counts above 15 read as 15; fw ≥ 5.3
     /// metadata gives the real number.
     pub fn pin_tries_left(&mut self) -> Result<u8> {
+        self.pin_attempts().map(|(left, _)| left)
+    }
+
+    /// Remaining attempts and, on firmware with PIN metadata, the limit.
+    pub fn pin_attempts(&mut self) -> Result<(u8, Option<u8>)> {
         if let Ok(Some(md)) = self.metadata(REF_PIN) {
             if let Some((_, v)) = md.iter().find(|(t, _)| *t == 0x06) {
-                if v.len() == 2 {
-                    return Ok(v[1]);
+                if let &[limit, left] = v.as_slice() {
+                    return Ok((left, Some(limit)));
                 }
             }
         }
-        let (_, sw) = self.transceive([0x00, 0x20, 0x00, REF_PIN], &[])?;
+        let query = [0x00, 0x20, 0x00, REF_PIN];
+        let (_, mut sw) = self.transceive(query, &[])?;
+        if sw == SW_OK {
+            // An already verified PIN returns success without a retry count.
+            self.reset_pin_status()?;
+            sw = self.transceive(query, &[])?.1;
+        }
         match Self::pin_status(sw, "verify") {
-            Ok(()) => Ok(PIN_RETRIES),
-            Err(Error::WrongPin { tries_left }) => Ok(tries_left),
-            Err(Error::PinBlocked) => Ok(0),
+            Ok(()) => Err(Error::Unsupported("this YubiKey did not report its remaining PIN attempts")),
+            Err(Error::WrongPin { tries_left }) => Ok((tries_left, None)),
+            Err(Error::PinBlocked) => Ok((0, None)),
             Err(e) => Err(e),
         }
     }
@@ -444,6 +455,40 @@ impl<C: SmartCard> Piv<C> {
     /// YubiKey PIV reset. Only works once both PIN and PUK are blocked.
     pub fn reset(&mut self) -> Result<()> {
         self.cmd([0x00, 0xFB, 0x00, 0x00], &[], "PIV reset").map(|_| ())
+    }
+
+    /// Wipes PIV data on the confirmed YubiKey 5. The caller holds a card transaction.
+    pub fn reset_application(&mut self, expected_serial: u32) -> Result<()> {
+        self.select()?;
+        if expected_serial == 0 || self.serial()? != expected_serial {
+            return Err(Error::Invalid("the connected YubiKey's serial does not match"));
+        }
+        let fw = self.version()?;
+        if fw[0] != 5 {
+            return Err(Error::Unsupported("PIV reset in 99passwords requires a YubiKey 5"));
+        }
+        // Successful biometric metadata identifies a Bio key even before enrolment.
+        // On Bio Multi-protocol keys, blocking the PIN would also affect FIDO.
+        if fw >= [5, 3, 0] && self.metadata(0x96)?.is_some() {
+            return Err(Error::Unsupported("this YubiKey shares its PIN with FIDO and does not support a PIV-only reset"));
+        }
+        self.block_for_reset([0x00, 0x20, 0x00, REF_PIN], &[0xff; 8])?;
+        self.block_for_reset([0x00, 0x2C, 0x00, REF_PIN], &[0xff; 16])?;
+        self.reset()
+    }
+
+    /// FF padding with no PIN or PUK bytes, as in Yubico's reset procedure.
+    fn block_for_reset(&mut self, header: [u8; 4], empty: &[u8]) -> Result<()> {
+        for _ in 0..PIN_RETRIES {
+            let (_, sw) = self.transceive(header, empty)?;
+            match Self::pin_status(sw, "prepare PIV reset") {
+                Err(Error::PinBlocked | Error::WrongPin { tries_left: 0 }) => return Ok(()),
+                Err(Error::WrongPin { .. }) => continue,
+                Ok(()) => return Err(Error::Invalid("this YubiKey accepted an empty PIV credential")),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::Invalid("this YubiKey did not block the PIV credential"))
     }
 
     /// ECDH with the on-card key; the user must touch the key, and the PIN

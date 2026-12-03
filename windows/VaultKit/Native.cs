@@ -41,9 +41,17 @@ internal static unsafe class Native
     [DllImport(Lib, CallingConvention = CC)]
     public static extern P99Status p99_provision([MarshalAs(UnmanagedType.LPUTF8Str)] string reader, byte* pass, nuint passLen,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? label, out IntPtr session);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_provision_with_bank_mode([MarshalAs(UnmanagedType.LPUTF8Str)] string reader, byte* pass, nuint passLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label, [MarshalAs(UnmanagedType.U1)] bool singleBank, out IntPtr session);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_provision_with_options([MarshalAs(UnmanagedType.LPUTF8Str)] string reader, byte* pass, nuint passLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label, [MarshalAs(UnmanagedType.U1)] bool singleBank, byte pinAttempts, out IntPtr session);
 
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_unlock(IntPtr s, byte* pass, nuint passLen);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_pin_tries(IntPtr s, out uint left);
+    [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_pin_attempts(IntPtr s, out uint left, out uint limit);
+    [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_reset_piv(IntPtr s, uint expectedSerial);
     [DllImport(Lib, CallingConvention = CC)] public static extern void p99_lock(IntPtr s);
     [DllImport(Lib, CallingConvention = CC)][return: MarshalAs(UnmanagedType.U1)] public static extern bool p99_is_unlocked(IntPtr s);
     [DllImport(Lib, CallingConvention = CC)] public static extern void p99_set_touch_callback(IntPtr s, P99TouchFn? fn, IntPtr ctx);
@@ -56,10 +64,15 @@ internal static unsafe class Native
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_upsert_entry(IntPtr s, byte* json, nuint len, out ulong id);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_delete_entry(IntPtr s, ulong id);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_capacity(IntPtr s, out P99Buf json);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_set_single_bank(IntPtr s, [MarshalAs(UnmanagedType.U1)] bool singleBank);
 
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_known_keys(IntPtr s, out P99Buf json);
     [DllImport(Lib, CallingConvention = CC)]
     public static extern P99Status p99_clone_to(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string reader, [MarshalAs(UnmanagedType.LPUTF8Str)] string? label);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_clone_to_with_pin_attempts(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string reader,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? label, byte pinAttempts);
     [DllImport(Lib, CallingConvention = CC)]
     public static extern P99Status p99_sync_with(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string reader, out uint relation);
 
@@ -70,6 +83,8 @@ internal static unsafe class Native
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? recoveryKey, out uint count);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_export_plain(IntPtr s, uint format, out P99Buf data);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_import_plain(IntPtr s, byte* data, nuint len, out P99Buf json);
+    [DllImport(Lib, CallingConvention = CC)]
+    public static extern P99Status p99_import_bitwarden(IntPtr s, byte* data, nuint len, byte* password, nuint passwordLen, out P99Buf json);
 
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_gen_password(uint length, uint classFlags, out P99Buf pw);
     [DllImport(Lib, CallingConvention = CC)] public static extern P99Status p99_gen_passphrase(uint words, byte separator, out P99Buf pw);
