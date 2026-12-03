@@ -25,11 +25,12 @@ public struct FillRequest: Equatable {
               let reqId = m["req_id"] as? String, !reqId.isEmpty, reqId.count <= 64,
               let mode = (m["mode"] as? String).flatMap(Mode.init(rawValue:)),
               let rawHost = m["host"] as? String, let origin = m["origin"] as? String,
-              let url = URL(string: origin), ["https", "http"].contains(url.scheme ?? ""),
-              let originHost = url.host
+              let url = URLComponents(string: origin), url.scheme == "https", url.port == nil,
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil, url.fragment == nil,
+              let originHost = url.encodedHost, !originHost.hasSuffix(".")
         else { return nil }
         let host = FillRequest.normalise(rawHost)
-        guard !host.isEmpty, host == FillRequest.normalise(originHost) else { return nil }
+        guard !host.isEmpty, rawHost == host, origin == "https://\(host)", originHost.lowercased() == host else { return nil }
         self.reqId = reqId
         self.mode = mode
         self.host = host

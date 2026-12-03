@@ -315,6 +315,9 @@ public sealed class EditView : View
 
 public sealed class SettingsView : View
 {
+    readonly ComboBox storageMode = StorageModePicker();
+    readonly TextBlock storageDetail = Small("");
+
     public SettingsView(AppModel m) : base(m)
     {
         var p = Prefs.Current;
@@ -332,16 +335,19 @@ public sealed class SettingsView : View
         DockPanel.SetDock(autoLock, Dock.Right);
         lockRow.Children.Add(autoLock);
         lockRow.Children.Add(Stack(2, Text("Auto-lock", 13, bold: true), Small("Locks the vault when you haven't used it for a while.")));
+        storageMode.SelectionChanged += (_, _) => ChangeStorageMode();
 
         var body = Stack(16,
             Group("Security", Pad(lockRow)),
             Group("Browser", Action("Add the browser extension", "Logins offered and filled right in the page, in Chrome or Edge.", ExtensionSetup)),
+            Group("Vault storage", Pad(Labelled("storage mode", Stack(6, storageMode, storageDetail)))),
             Group("Protect your vault",
                 Action("Clone my YubiKey", "Copy the vault to a second YubiKey and keep it somewhere safe.", () => Model.Go(new Route.Backup())),
                 Action("Save a backup file", "An encrypted file only your YubiKeys and master password can open.", SaveBackup)),
             Group("Bring passwords in",
                 Action("Restore a backup file", "Merge a .99p backup into this vault.", RestoreBackup),
-                Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther)),
+                Action("Import from another app", "From 1Password, Bitwarden or Chrome (CSV), or a 99passwords JSON file.", ImportOther),
+                Action("Import Bitwarden JSON", "Logins from a plain Bitwarden JSON export.", ImportBitwarden)),
             Group("Take passwords out",
                 Action("Export to another app", "An unencrypted CSV or JSON file, for moving to another password manager.", ExportOther)),
             Small($"99passwords {typeof(SettingsView).Assembly.GetName().Version?.ToString(3)} for Windows · MIT licence"));
@@ -352,6 +358,25 @@ public sealed class SettingsView : View
         d.Children.Add(header);
         d.Children.Add(Scroll(body));
         Root = d;
+    }
+
+    public override void Update()
+    {
+        var capacity = Model.Capacity;
+        storageMode.IsEnabled = capacity != null && !Model.Busy;
+        storageMode.SelectedIndex = capacity == null ? -1 : capacity.Mode == "single" ? 1 : 0;
+        storageDetail.Text = capacity == null ? "" : StorageModeDetail(capacity.Mode == "single");
+    }
+
+    void ChangeStorageMode()
+    {
+        if (!storageMode.IsEnabled || Model.Capacity is not { } capacity || storageMode.SelectedIndex < 0) return;
+        bool singleBank = storageMode.SelectedIndex == 1;
+        if (singleBank == (capacity.Mode == "single")) return;
+        Update();
+        string mode = singleBank ? "Single bank" : "A/B";
+        if (Confirm($"Switch storage to {mode}?\n\n{StorageModeDetail(singleBank)}\n\nSave an encrypted backup first and leave the YubiKey plugged in until the change finishes."))
+            Model.SetSingleBank(singleBank);
     }
 
     static StackPanel Group(string title, params UIElement[] rows) =>
@@ -449,13 +474,29 @@ public sealed class SettingsView : View
     async void ImportOther()
     {
         if (OpenPath("CSV or 99passwords JSON (*.csv;*.json)|*.csv;*.json") is not { } path) return;
-        if (await Model.ImportPlain(path) is { } r)
+        if (await Model.ImportFile(path) is { } r)
+            ShowImportResult(r, bitwarden: false);
+    }
+
+    async void ImportBitwarden()
+    {
+        if (Model.Busy || OpenPath("Bitwarden JSON (*.json)|*.json") is not { } path) return;
+        if (await Model.ImportFile(path, "") is { } r)
+            ShowImportResult(r, bitwarden: true);
+    }
+
+    static void ShowImportResult(ImportResult r, bool bitwarden)
+    {
+        var text = $"Imported {r.Imported} item{(r.Imported == 1 ? "" : "s")}.";
+        if (r.Skipped.Count > 0)
         {
-            var text = $"Imported {r.Imported} item{(r.Imported == 1 ? "" : "s")}.";
-            if (r.Skipped.Count > 0)
-                text += "\n\nSkipped:\n" + string.Join("\n", r.Skipped.Take(10).Select(s => $"line {s.Line}: {s.Reason}"));
-            PanelWindow.Modal(() => MessageBox.Show(PanelWindow.Current!, text + "\n\nDelete the file you imported from when you're done.", "Import"));
+            string label = bitwarden ? "Item" : "Line";
+            text += $"\n\nSkipped {r.Skipped.Count}\n"
+                + string.Join("\n", r.Skipped.Take(10).Select(s => $"{label} {s.Line}: {s.Reason}"));
         }
+        var cleanup = bitwarden ? "If you used a plaintext export, delete it when you're done."
+            : "Delete the file you imported from when you're done.";
+        PanelWindow.Modal(() => MessageBox.Show(PanelWindow.Current!, text + "\n\n" + cleanup, "Import"));
     }
 
     async void ExportOther()
