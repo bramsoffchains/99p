@@ -178,3 +178,19 @@ fn single_bank_full_nvm_keeps_vault() {
     let n = fill(true, 44_000, logins);
     assert!(n > 0);
 }
+
+#[test]
+fn import_preflight_preserves_the_committed_vault_on_raw_size_limit() {
+    let mut session = provision(MockYubiKey::new(7001));
+    let id = session.upsert(login("Work", "example.com", "alice")).unwrap();
+    let before = session.card().objects.clone();
+
+    let mut note = Entry::new(EntryKind::Note, "Large note").unwrap();
+    note.fields.push(Field::new(FieldKind::Note, &vec![b'x'; 1 << 20]));
+    assert!(matches!(session.upsert_many(vec![note]), Err(Error::Capacity { .. })));
+
+    assert_eq!(session.card().objects, before);
+    let restored = unlock(session.into_card());
+    assert_eq!(restored.entries().unwrap().count(), 1);
+    assert!(restored.entry(id).unwrap().is_some());
+}
