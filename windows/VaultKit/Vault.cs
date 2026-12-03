@@ -34,7 +34,7 @@ public sealed class VaultException : Exception
     static string Describe(P99Status code, string detail) => code switch
     {
         P99Status.CardRemoved => "The YubiKey was removed.",
-        P99Status.Capacity => "The vault is full: this would not fit on the YubiKey.",
+        P99Status.Capacity => detail.Length == 0 ? "This save exceeds the vault’s storage limit." : detail,
         P99Status.MgmtKey => "This YubiKey has a custom PIV management key.",
         P99Status.Decrypt => "Wrong master password, or a different YubiKey.",
         P99Status.NoVault => "No vault on this YubiKey.",

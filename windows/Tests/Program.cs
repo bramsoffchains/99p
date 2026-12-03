@@ -129,10 +129,16 @@ static JsonObject Obj(string json) => (JsonObject)JsonNode.Parse(json)!;
 
 static void FillRequestParsing()
 {
-    var ok = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"GitHub.com.","origin":"https://github.com","username":"","entry_id":"7"}"""));
+    var ok = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"https://github.com","username":"","entry_id":"7"}"""));
     Assert(ok is { Host: "github.com", Mode: FillRequest.Kind.Login, Username: null, EntryId: "7" }, "valid login request");
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"evil.example","origin":"https://github.com"}""")) == null, "host must match origin");
-    Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"file:///etc"}""")) == null, "http(s) only");
+    Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"github.com","origin":"file:///etc"}""")) == null, "HTTPS only");
+    foreach (var origin in new[] { "http://example.com", "https://example.com:8443", "https://example.com.", "https://example.com/login" })
+    {
+        var msg = Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"example.com"}""");
+        msg["origin"] = origin;
+        Assert(FillRequest.Parse(msg) == null, "canonical HTTPS origin required");
+    }
     Assert(FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"steal","host":"github.com","origin":"https://github.com"}""")) == null, "known modes only");
     var login = FillRequest.Parse(Obj("""{"v":1,"type":"fill_request","req_id":"r1","mode":"login","host":"a.com","origin":"https://a.com","password":"x","entry_id":"7a"}"""));
     Assert(login is { Password: null, EntryId: null }, "password only for signup, numeric entry ids only");
