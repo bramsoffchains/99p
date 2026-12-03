@@ -11,8 +11,12 @@
   globalThis.__p99Content = true;
   const send = msg => chrome.runtime.sendMessage(msg).catch(() => null);
   const ask = (entryId, mode) => {
-    hide();
     const msg = { type: "p99_fill" };
+    if (field) {
+      msg.selection = crypto.randomUUID();
+      __p99.select(msg.selection, field);
+    }
+    hide();
     if (entryId) msg.entry_id = entryId;
     if (mode) msg.mode = mode;
     send(msg);
@@ -31,7 +35,7 @@
     } else if (e.key === "Enter" && active >= 0) {
       e.preventDefault();
       e.stopPropagation();
-      rows[active].click();
+      rows[active].p99Select();
     }
   }, true);
 
@@ -162,7 +166,8 @@
         row.className = "row action";
       }
       row.append(text);
-      row.addEventListener("click", () => ask(r.entryId, r.mode)); // Enter on a row clicks it too
+      row.p99Select = () => ask(r.entryId, r.mode);
+      row.addEventListener("click", e => { if (e.isTrusted) row.p99Select(); });
       return row;
     };
     const logins = rows.filter(isLogin).map(make);

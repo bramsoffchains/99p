@@ -268,7 +268,7 @@ struct FillBanner: View {
         HStack(spacing: 8) {
             Text(request.mode == .totp ? "Fill a one-time code into "
                  : request.mode == .identity ? "Fill your details into " : "Fill into ")
-                .foregroundColor(.secondary) + Text(request.host).fontWeight(.medium)
+                .foregroundColor(.secondary) + Text(request.origin).fontWeight(.medium)
             Spacer()
             if request.mode == .identity {
                 Button { model.route = .edit(nil, kind: EntryKind.identity) } label: { Label("New Identity", systemImage: "plus") }
