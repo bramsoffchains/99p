@@ -119,15 +119,3 @@ public static class FaviconCache
         catch { return null; }
     }
 }
-
-/// "https://Github.com/login" -> "github.com".
-public static class Hosts
-{
-    public static string Normalise(string s)
-    {
-        var h = s.Trim().ToLowerInvariant();
-        if (h.Contains("://") && Uri.TryCreate(h, UriKind.Absolute, out var u) && u.Host.Length > 0) h = u.Host;
-        else if (Uri.TryCreate("https://" + h, UriKind.Absolute, out var v) && v.Host.Length > 0) h = v.Host;
-        return h.Trim('.', '/');
-    }
-}

@@ -38,6 +38,20 @@ fn field_text(e: &Entry, kind: FieldKind) -> Option<&str> {
         .and_then(|f| std::str::from_utf8(&f.value).ok())
 }
 
+/// Adds an autofill Website and reports whether the URI was representable.
+pub(crate) fn add_website(uri: &str, hosts: &mut Vec<String>, fields: &mut Vec<Field>) -> bool {
+    let Some((host, port)) = host::import_website(uri) else { return false };
+    if let Some(port) = port {
+        let origin = format!("https://{host}:{port}");
+        if !fields.iter().any(|f| f.kind == FieldKind::WebsiteOrigin && f.value == origin.as_bytes()) {
+            fields.push(text_field(FieldKind::WebsiteOrigin, &origin));
+        }
+    } else if !hosts.contains(&host) {
+        hosts.push(host);
+    }
+    true
+}
+
 // ---------------------------------------------------------------- CSV
 
 /// RFC 4180 records with the 1-based line each starts on.
@@ -128,7 +142,7 @@ fn column(header: &str) -> Col {
 }
 
 /// A TOTP value from an `otpauth://` URI or a bare base32 secret.
-fn parse_totp(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn parse_totp(s: &str) -> Result<Vec<u8>> {
     if s.trim_start()
         .to_ascii_lowercase()
         .starts_with("otpauth://")
@@ -153,7 +167,9 @@ pub fn import_csv(text: &str, now: Timestamp) -> Result<Import> {
     let mut out = Import::default();
     for (line, row) in rows {
         let mut name = String::new();
-        let mut is_note = false;
+        let is_note = cols.iter().zip(row.iter()).any(|(col, value)| {
+            *col == Col::Type && matches!(value.trim(), "note" | "securenote" | "2")
+        });
         let mut hosts = Vec::new();
         let mut fields = Vec::new();
         let mut note = None;
@@ -170,20 +186,8 @@ pub fn import_csv(text: &str, now: Timestamp) -> Result<Import> {
                         .map(str::trim)
                         .filter(|u| !u.is_empty())
                     {
-                        // Only web URLs become hosts; app links etc. are kept as text.
-                        let web = match u.split_once("://") {
-                            Some((scheme, _)) => {
-                                matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
-                            }
-                            None => true,
-                        };
-                        match host::normalize(u) {
-                            Ok(h) if web && h.contains('.') => {
-                                if !hosts.contains(&h) {
-                                    hosts.push(h)
-                                }
-                            }
-                            _ => fields.push(custom(FieldKind::CustomText, "URL", u)),
+                        if is_note || !add_website(u, &mut hosts, &mut fields) {
+                            fields.push(custom(FieldKind::CustomText, "URL", u));
                         }
                     }
                 }
@@ -198,7 +202,7 @@ pub fn import_csv(text: &str, now: Timestamp) -> Result<Import> {
                     }),
                     Err(_) => fields.push(custom(FieldKind::CustomSecret, "One-time password", v)),
                 },
-                Col::Type => is_note = matches!(v.trim(), "note" | "securenote" | "2"),
+                Col::Type => {}
                 Col::Fields => {
                     // Bitwarden: one "label: value" per line.
                     for l in v.lines().filter(|l| !l.trim().is_empty()) {
@@ -220,13 +224,16 @@ pub fn import_csv(text: &str, now: Timestamp) -> Result<Import> {
             out.skipped.push((line, "row has no usable data"));
             continue;
         }
+        let website = hosts.first().map(String::as_str).or_else(|| fields.iter()
+            .find(|f| f.kind == FieldKind::WebsiteOrigin)
+            .and_then(|f| std::str::from_utf8(&f.value).ok()));
         if name.is_empty() {
-            name = hosts.first().cloned().unwrap_or_else(|| "Untitled".into());
+            name = website.unwrap_or("Untitled").into();
         }
         let has_login = fields
             .iter()
             .any(|f| matches!(f.kind, FieldKind::Username | FieldKind::Password));
-        let kind = if is_note || (!has_login && hosts.is_empty()) {
+        let kind = if is_note || (!has_login && website.is_none()) {
             EntryKind::Note
         } else {
             EntryKind::Login
@@ -316,7 +323,7 @@ pub fn export_csv(entries: &[Entry]) -> (Zeroizing<String>, usize) {
 
 const FORMAT: &str = "99p-v1";
 
-const FIELD_NAMES: [(FieldKind, &str); 20] = [
+const FIELD_NAMES: [(FieldKind, &str); 21] = [
     (FieldKind::Username, "username"),
     (FieldKind::Password, "password"),
     (FieldKind::Totp, "totp"),
@@ -337,6 +344,7 @@ const FIELD_NAMES: [(FieldKind, &str); 20] = [
     (FieldKind::Postcode, "postcode"),
     (FieldKind::Region, "region"),
     (FieldKind::Country, "country"),
+    (FieldKind::WebsiteOrigin, "website_origin"),
 ];
 
 const KIND_NAMES: [(EntryKind, &str); 5] = [
@@ -558,7 +566,7 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-fn b64_decode(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn b64_decode(s: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut buf, mut bits) = (0u32, 0u32);
     for c in s.trim_end_matches('=').bytes() {
@@ -632,12 +640,18 @@ mod tests {
     #[test]
     fn bitwarden_csv() {
         let csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
-                   ,,login,Bank,,\"PIN: 1234\nQ: blue\",0,\"https://bank.com,https://app.bank.com\",me,pw,JBSWY3DPEHPK3PXP\n\
+                   ,,login,Bank,,\"PIN: 1234\nQ: blue\",0,\"https://bank.com,https://app.bank.com,https://Nas.Example.com:08443/,https://nas.example.com:8443/#/signin\nhttps://nas.example.com:9443/,http://nas.example.com:8080\",me,pw,JBSWY3DPEHPK3PXP\n\
                    ,,note,Wifi,the code is 42,,0,,,,\n\
-                   ,,login,App,,,0,androidapp://com.x,me,pw2,\n";
+                   ,,login,App,,,0,androidapp://com.x,me,pw2,\n\
+                   ,,login,,,,0,https://only.example.com:8443,,,\n";
         let r = import_csv(csv, 1).unwrap();
         let bank = &r.entries[0];
         assert_eq!(bank.hosts, ["bank.com", "app.bank.com"]);
+        let origins: Vec<_> = bank.fields.iter().filter(|f| f.kind == FieldKind::WebsiteOrigin)
+            .map(|f| f.value.as_slice()).collect();
+        assert_eq!(origins, [b"https://nas.example.com:8443", b"https://nas.example.com:9443"]);
+        assert!(bank.fields.iter().any(|f| f.label.as_deref() == Some("URL")
+            && f.value == b"http://nas.example.com:8080"));
         assert!(bank
             .fields
             .iter()
@@ -647,6 +661,10 @@ mod tests {
         let app = &r.entries[2];
         assert!(app.hosts.is_empty());
         assert!(app.fields.iter().any(|f| f.label.as_deref() == Some("URL")));
+        let origin_only = &r.entries[3];
+        assert_eq!(origin_only.kind, EntryKind::Login);
+        assert_eq!(origin_only.name, "https://only.example.com:8443");
+        assert!(origin_only.hosts.is_empty());
     }
 
     #[test]
@@ -736,7 +754,8 @@ mod tests {
 
     #[test]
     fn json_is_lossless() {
-        let entries = sample();
+        let mut entries = sample();
+        entries[0].fields.push(text_field(FieldKind::WebsiteOrigin, "https://example.com:8443"));
         let text = export_json(&entries, 99);
         let back = import_json(&text).unwrap();
         assert!(back.skipped.is_empty());

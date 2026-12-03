@@ -7,11 +7,11 @@ const f = (type, extra = {}) => ({ type, autocomplete: "", name: "", id: "", vis
 
 test("siteFromUrl takes host and origin, web pages only", () => {
   assert.deepStrictEqual(P99.siteFromUrl("https://GitHub.com/login?x=1"), { host: "github.com", origin: "https://github.com" });
-  // The host is normalised; the origin stays what the page reports, for the fill check.
-  assert.deepStrictEqual(P99.siteFromUrl("https://github.com./"), { host: "github.com", origin: "https://github.com." });
-  assert.deepStrictEqual(P99.siteFromUrl("http://app.example.com:8080/"), { host: "app.example.com", origin: "http://app.example.com:8080" });
-  assert.strictEqual(P99.siteFromUrl("https://user:pw@evil.net@github.com/").host, "github.com");
-  for (const u of ["chrome://settings", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "not a url"]) {
+  assert.deepStrictEqual(P99.siteFromUrl("https://example.com:443/"), { host: "example.com", origin: "https://example.com" });
+  assert.deepStrictEqual(P99.siteFromUrl("https://example.com:8443/login"), { host: "example.com", origin: "https://example.com:8443" });
+  for (const u of ["https://example.com./", "http://example.com/", "https://example.com:0/",
+    "https://user:pw@example.com/", "chrome://settings", "file:///etc/passwd",
+    "javascript:alert(1)", "data:text/html,x", "not a url"]) {
     assert.strictEqual(P99.siteFromUrl(u), null, u);
   }
 });
@@ -57,11 +57,11 @@ test("fillRequest and acceptFill", () => {
     { v: 1, type: "fill_request", req_id: "r1", mode: "login", host: "github.com", origin: "https://github.com" });
   assert.strictEqual(P99.fillRequest("r1", "signup", site, "a", "AAA").favicon_png, "AAA");
   const ok = { v: 1, type: "fill", req_id: "r1", host: "github.com", password: "x" };
-  assert.ok(P99.acceptFill(ok, "r1", "github.com"));
-  assert.ok(!P99.acceptFill({ ...ok, req_id: "r2" }, "r1", "github.com"));
-  assert.ok(!P99.acceptFill({ ...ok, host: "github.com.evil.net" }, "r1", "github.com"));
-  assert.ok(!P99.acceptFill({ ...ok, type: "cancel" }, "r1", "github.com"));
-  assert.ok(!P99.acceptFill(null, "r1", "github.com"));
+  assert.ok(P99.acceptFill(ok, "r1", P99.siteFromUrl("https://github.com")));
+  assert.ok(!P99.acceptFill({ ...ok, req_id: "r2" }, "r1", P99.siteFromUrl("https://github.com")));
+  assert.ok(!P99.acceptFill({ ...ok, host: "github.com.evil.net" }, "r1", P99.siteFromUrl("https://github.com")));
+  assert.ok(!P99.acceptFill({ ...ok, type: "cancel" }, "r1", P99.siteFromUrl("https://github.com")));
+  assert.ok(!P99.acceptFill(null, "r1", P99.siteFromUrl("https://github.com")));
 });
 
 test("isFaviconPng checks signature, 32x32 and size", () => {
@@ -77,24 +77,25 @@ test("isFaviconPng checks signature, 32x32 and size", () => {
   assert.strictEqual(P99.base64(new Uint8Array([104, 105])), "aGk=");
 });
 
-test("has_match: request carries only the host; reply must answer it", () => {
-  assert.deepStrictEqual(P99.hasMatchRequest("m1", "github.com"), { v: 1, type: "has_match", req_id: "m1", host: "github.com" });
-  assert.deepStrictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: true, locked: false }, "m1"),
+test("has_match: request carries the site; reply must answer it", () => {
+  const site = P99.siteFromUrl("https://github.com");
+  assert.deepStrictEqual(P99.hasMatchRequest("m1", site), { v: 1, type: "has_match", req_id: "m1", host: "github.com", origin: site.origin });
+  assert.deepStrictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: true, locked: false }, "m1", site),
     { match: true, locked: false, ok: true, logins: [], identities: [] });
   const r = P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: true, logins: [
     { id: "12", name: "GitHub", username: "alice", password: "leak" }, { id: "x", name: "bad id" },
-    { id: "13", name: "" }, { id: "14", name: "Work" }] }, "m1");
+    { id: "13", name: "" }, { id: "14", name: "Work" }] }, "m1", site);
   assert.deepStrictEqual(r.logins, [{ id: "12", name: "GitHub", username: "alice" }, { id: "14", name: "Work", username: null }]);
   const ids = P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", identities: [
-    { id: "20", name: "Ada Lovelace", email: "ada@example.com" }, { id: "y", name: "bad id" }, { id: "21", name: "" }] }, "m1");
+    { id: "20", name: "Ada Lovelace", email: "ada@example.com" }, { id: "y", name: "bad id" }, { id: "21", name: "" }] }, "m1", site);
   assert.deepStrictEqual(ids.identities, [{ id: "20", name: "Ada Lovelace" }]);
   assert.strictEqual(P99.fillRequest("r1", "identity", { host: "a.com", origin: "https://a.com" }, null, null, "20").entry_id, "20");
   assert.strictEqual(P99.fillRequest("r1", "login", { host: "a.com", origin: "https://a.com" }, null, null, "12").entry_id, "12");
   assert.strictEqual(P99.fillRequest("r1", "login", { host: "a.com", origin: "https://a.com" }, null, null, "1; x").entry_id, undefined);
-  assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "other", match: true }, "m1").match, false);
-  assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: "yes" }, "m1").match, false);
-  assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "error", code: "app_unavailable" }, "m1").ok, false);
-  assert.strictEqual(P99.acceptHasMatch(null, "m1").ok, false);
+  assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "other", match: true }, "m1", site).match, false);
+  assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "has_match", req_id: "m1", match: "yes" }, "m1", site).match, false);
+  assert.strictEqual(P99.acceptHasMatch({ v: 1, type: "error", code: "app_unavailable" }, "m1", site).ok, false);
+  assert.strictEqual(P99.acceptHasMatch(null, "m1", site).ok, false);
 });
 
 test("identityKey (fallback for fields Proton leaves untyped): autocomplete, then hints", () => {
@@ -136,10 +137,21 @@ test("generate: the app's password, only if it answers this request", () => {
 
 test("fill_preview: Create Login's new password, only for this request and host", () => {
   const m = { v: 1, type: "fill_preview", req_id: "r1", host: "a.com", password: "Pw-2" };
-  assert.strictEqual(P99.acceptPreview(m, "r1", "a.com"), "Pw-2");
-  assert.strictEqual(P99.acceptPreview(m, "r2", "a.com"), null);
-  assert.strictEqual(P99.acceptPreview(m, "r1", "b.com"), null);
-  assert.strictEqual(P99.acceptPreview({ ...m, type: "fill" }, "r1", "a.com"), null);
-  assert.strictEqual(P99.acceptPreview({ ...m, password: "" }, "r1", "a.com"), null);
-  assert.strictEqual(P99.acceptPreview(null, "r1", "a.com"), null);
+  assert.strictEqual(P99.acceptPreview(m, "r1", P99.siteFromUrl("https://a.com")), "Pw-2");
+  assert.strictEqual(P99.acceptPreview(m, "r2", P99.siteFromUrl("https://a.com")), null);
+  assert.strictEqual(P99.acceptPreview(m, "r1", P99.siteFromUrl("https://b.com")), null);
+  assert.strictEqual(P99.acceptPreview({ ...m, type: "fill" }, "r1", P99.siteFromUrl("https://a.com")), null);
+  assert.strictEqual(P99.acceptPreview({ ...m, password: "" }, "r1", P99.siteFromUrl("https://a.com")), null);
+  assert.strictEqual(P99.acceptPreview(null, "r1", P99.siteFromUrl("https://a.com")), null);
+});
+
+test("non-default ports require the exact origin on every reply", () => {
+  const site = P99.siteFromUrl("https://example.com:8443");
+  const base = { v: 1, req_id: "test", host: site.host, password: "fixture", match: true };
+  for (const origin of [undefined, "https://example.com", "https://example.com:8444", site.origin]) {
+    const correct = origin === site.origin;
+    assert.equal(P99.acceptFill({ ...base, origin, type: "fill" }, "test", site), correct);
+    assert.equal(P99.acceptPreview({ ...base, origin, type: "fill_preview" }, "test", site), correct ? "fixture" : null);
+    assert.equal(P99.acceptHasMatch({ ...base, origin, type: "has_match" }, "test", site).match, correct);
+  }
 });

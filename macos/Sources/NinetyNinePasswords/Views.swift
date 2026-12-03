@@ -238,7 +238,7 @@ struct FooterView: View {
             // No shortcut hints: ⌃C, ⌃⇧C and → still work in the list.
             if let c = model.capacity {
                 let updated = Date(timeIntervalSince1970: TimeInterval(c.updated_at))
-                Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened)) · \(max(1, c.used / 1024)) of \(c.capacity / 1024) KB")
+                Text("Updated \(updated.formatted(date: .abbreviated, time: .shortened)) · \(max(1, c.used / 1024)) KB of \(c.capacity / 1024) KB")
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                     .help("Last change to the vault · revision \(c.revision) · \(c.used) of \(c.capacity) bytes used on the YubiKey")
             }
@@ -268,7 +268,7 @@ struct FillBanner: View {
         HStack(spacing: 8) {
             Text(request.mode == .totp ? "Fill a one-time code into "
                  : request.mode == .identity ? "Fill your details into " : "Fill into ")
-                .foregroundColor(.secondary) + Text(request.host).fontWeight(.medium)
+                .foregroundColor(.secondary) + Text(request.origin).fontWeight(.medium)
             Spacer()
             if request.mode == .identity {
                 Button { model.route = .edit(nil, kind: EntryKind.identity) } label: { Label("New Identity", systemImage: "plus") }

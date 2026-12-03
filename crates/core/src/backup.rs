@@ -23,6 +23,7 @@ pub struct ExportParams<'a> {
     pub vault: &'a Vault,
     pub uuid: [u8; 16],
     pub revision: u64,
+    pub kdf_id: u8,
     pub salt: [u8; 16],
     pub p: &'a [u8],
 }
@@ -117,13 +118,15 @@ pub fn export(ep: &ExportParams, with_recovery_key: bool) -> Result<(Vec<u8>, Op
     if n == 0 || n > 255 {
         return Err(Error::Invalid("number of recipients"));
     }
+    crypto::check_kdf(ep.kdf_id)?;
+    let pt = payload::pack_vault(ep.vault, false)?;
     let mut out = Vec::new();
     out.extend_from_slice(b"99PX");
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&[0, 0]);
     out.extend_from_slice(&ep.uuid);
     out.extend_from_slice(&ep.revision.to_le_bytes());
-    out.push(crypto::KDF_ID);
+    out.push(ep.kdf_id);
     out.extend_from_slice(&[0; 11]);
     out.extend_from_slice(&ep.salt);
     out.push(n as u8);
@@ -157,20 +160,17 @@ pub fn export(ep: &ExportParams, with_recovery_key: bool) -> Result<(Vec<u8>, Op
         r.zeroize();
     }
     let nonce: [u8; 12] = crypto::random_bytes()?;
-    let mut body = codec::encode_vault(ep.vault);
-    let mut pt = payload::pack(&body, false);
-    body.zeroize();
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&((pt.len() + 16) as u32).to_le_bytes());
-    let ct = crypto::seal(dek.as_slice(), &nonce, &pt, &out);
-    pt.zeroize();
-    out.extend_from_slice(&ct?);
+    let ct = crypto::seal(dek.as_slice(), &nonce, &pt, &out)?;
+    out.extend_from_slice(&ct);
     Ok((out, rk_text))
 }
 
 struct Parsed<'a> {
     uuid: [u8; 16],
     salt: [u8; 16],
+    kdf_id: u8,
     revision: u64,
     prefix: &'a [u8],
     recipients: Vec<&'a [u8]>,
@@ -184,9 +184,10 @@ fn parse(f: &[u8]) -> Result<Parsed<'_>> {
     if f.len() < PREFIX_LEN || &f[..4] != b"99PX" {
         return Err(bad);
     }
-    if u16::from_le_bytes([f[4], f[5]]) != 1 || f[32] != crypto::KDF_ID || f[33..44].iter().any(|&x| x != 0) {
+    if u16::from_le_bytes([f[4], f[5]]) != 1 || f[33..44].iter().any(|&x| x != 0) {
         return Err(Error::Unsupported(".99p version"));
     }
+    crypto::check_kdf(f[32])?;
     let u32_at = |o: usize| u32::from_le_bytes(f[o..o + 4].try_into().unwrap());
     let n = f[60] as usize;
     let end = PREFIX_LEN + n * RECIPIENT_LEN;
@@ -201,6 +202,7 @@ fn parse(f: &[u8]) -> Result<Parsed<'_>> {
         uuid: f[8..24].try_into().unwrap(),
         revision: u64::from_le_bytes(f[24..32].try_into().unwrap()),
         salt: f[44..60].try_into().unwrap(),
+        kdf_id: f[32],
         prefix: &f[..PREFIX_LEN],
         recipients: f[PREFIX_LEN..end].chunks(RECIPIENT_LEN).collect(),
         payload_aad: &f[..end + 16],
@@ -235,7 +237,7 @@ pub fn open_with_recovery_key(file: &[u8], pass: &[u8], recovery_key: &str) -> R
         .iter()
         .find(|x| x[0] == TYPE_RECOVERY && x[1..9] == id)
         .ok_or(Error::Decrypt)?;
-    let pk = crypto::derive_passphrase_key(pass, &p.salt);
+    let pk = crypto::derive_passphrase_key(p.kdf_id, pass, &p.salt)?;
     let dek = unwrap_dek(&p, rec, &rk_kek(r.as_slice(), pk.as_slice(), &p.uuid))?;
     finish(&p, &dek)
 }
@@ -253,7 +255,7 @@ pub fn open_with_card<C: SmartCard>(piv: &mut Piv<C>, file: &[u8], pass: &[u8]) 
         .iter()
         .find(|x| x[0] == TYPE_CARD && x[1..9] == id)
         .ok_or(Error::Decrypt)?;
-    let pk = crypto::derive_passphrase_key(pass, &p.salt);
+    let pk = crypto::derive_passphrase_key(p.kdf_id, pass, &p.salt)?;
     let eph: [u8; 33] = rec[9..42].try_into().unwrap();
     let e = crypto::pubkey_uncompressed(&crypto::parse_pubkey(&eph)?);
     piv.verify_pin(&crypto::derive_pin(pk.as_slice()))?;
