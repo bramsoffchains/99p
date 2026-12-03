@@ -9,8 +9,10 @@ const P99 = (() => {
   function siteFromUrl(url) {
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    // Legacy vaults store hostnames, which authorise only the exact
+    // hostname on the standard HTTPS port. Additional hosts are explicit.
+    if (u.protocol !== "https:" || u.port || u.username || u.password || u.hostname.endsWith(".")) return null;
+    const host = u.hostname.toLowerCase();
     if (!host) return null;
     return { host, origin: u.origin };
   }

@@ -17,6 +17,7 @@ public interface IBridgeDelegate
 {
     string AppVersion { get; }
     bool IsLocked { get; }
+    void OpenPanel(Action<bool> reply);
     /// Show the panel for `request` and call `reply` (Preview any number of
     /// times, then one final reply). For signup, save to the card before
     /// replying with Fill.
@@ -103,6 +104,19 @@ public sealed class BridgeServer
                         ["app_version"] = d?.AppVersion ?? "0",
                         ["locked"] = d?.IsLocked ?? true,
                     });
+                    break;
+                case "open":
+                    var openId = Msg.Str(msg, "req_id") ?? "";
+                    if (openId.Length == 0 || openId.Length > 64)
+                    {
+                        conn.Send(new JsonObject { ["v"] = 1, ["type"] = "error", ["code"] = "bad_request", ["req_id"] = openId });
+                        continue;
+                    }
+                    void OpenReply(bool shown) => conn.Send(shown
+                        ? new JsonObject { ["v"] = 1, ["type"] = "opened", ["req_id"] = openId }
+                        : new JsonObject { ["v"] = 1, ["type"] = "error", ["code"] = "unavailable", ["req_id"] = openId });
+                    if (d == null) OpenReply(false);
+                    else d.OpenPanel(OpenReply);
                     break;
                 case "fill_request":
                     var req = FillRequest.Parse(msg);

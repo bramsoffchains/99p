@@ -2,7 +2,7 @@
 //! Numbers are kept as their source text; callers convert what they need.
 
 use crate::error::{Error, Result};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -189,7 +189,7 @@ impl Parser<'_> {
     }
     fn string(&mut self) -> Result<String> {
         self.i += 1; // opening quote
-        let mut out = Vec::new();
+        let mut out = Zeroizing::new(Vec::new());
         loop {
             let c = self
                 .peek()
@@ -232,7 +232,7 @@ impl Parser<'_> {
                 _ => out.push(c),
             }
         }
-        String::from_utf8(out).map_err(|e| {
+        String::from_utf8(std::mem::take(&mut *out)).map_err(|e| {
             let mut b = e.into_bytes();
             b.zeroize();
             Error::Format("JSON string is not UTF-8")

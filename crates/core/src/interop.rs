@@ -128,7 +128,7 @@ fn column(header: &str) -> Col {
 }
 
 /// A TOTP value from an `otpauth://` URI or a bare base32 secret.
-fn parse_totp(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn parse_totp(s: &str) -> Result<Vec<u8>> {
     if s.trim_start()
         .to_ascii_lowercase()
         .starts_with("otpauth://")
@@ -558,7 +558,7 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-fn b64_decode(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn b64_decode(s: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut buf, mut bits) = (0u32, 0u32);
     for c in s.trim_end_matches('=').bytes() {

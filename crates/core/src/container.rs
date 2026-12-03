@@ -95,6 +95,7 @@ pub struct BankHeader {
     pub slot: u8,
     pub uuid: [u8; 16],
     pub revision: u64,
+    pub kdf_id: u8,
     pub salt: [u8; 16],
     pub card_fpr: [u8; 8],
     pub card_serial: u32,
@@ -116,7 +117,7 @@ impl BankHeader {
         b.push(self.slot);
         b.extend_from_slice(&self.uuid);
         b.extend_from_slice(&self.revision.to_le_bytes());
-        b.push(crypto::KDF_ID);
+        b.push(self.kdf_id);
         b.extend_from_slice(&[0; 11]);
         b.extend_from_slice(&self.salt);
         b.extend_from_slice(&self.card_fpr);
@@ -137,9 +138,7 @@ impl BankHeader {
         if u16::from_le_bytes([b[4], b[5]]) != 1 {
             return Err(Error::Unsupported("container version"));
         }
-        if b[32] != crypto::KDF_ID {
-            return Err(Error::Unsupported("KDF"));
-        }
+        crypto::check_kdf(b[32])?;
         if b[6] & !1 != 0 || b[33..44].iter().any(|&x| x != 0) || b[129..132] != [0, 0, 0] {
             return Err(Error::Format("reserved bits set"));
         }
@@ -149,6 +148,7 @@ impl BankHeader {
             slot: b[7],
             uuid: b[8..24].try_into().unwrap(),
             revision: u64::from_le_bytes(b[24..32].try_into().unwrap()),
+            kdf_id: b[32],
             salt: b[44..60].try_into().unwrap(),
             card_fpr: b[60..68].try_into().unwrap(),
             card_serial: u32_at(68),
@@ -188,6 +188,7 @@ pub struct SealParams<'a> {
     pub single_bank: bool,
     pub uuid: [u8; 16],
     pub revision: u64,
+    pub kdf_id: u8,
     pub salt: [u8; 16],
     pub card_pub: &'a PublicKey,
     pub card_serial: u32,
@@ -197,6 +198,7 @@ pub struct SealParams<'a> {
 
 /// Builds a bank image (SPEC §5.2) from a padded plaintext (`payload::pack`).
 pub fn seal_image(sp: &SealParams, plaintext: &[u8]) -> Result<Vec<u8>> {
+    crypto::check_kdf(sp.kdf_id)?;
     let ct_len = plaintext.len() + 16;
     let max = max_ct_len(sp.single_bank);
     if ct_len % 1024 != 0 {
@@ -215,6 +217,7 @@ pub fn seal_image(sp: &SealParams, plaintext: &[u8]) -> Result<Vec<u8>> {
         slot: VAULT_SLOT,
         uuid: sp.uuid,
         revision: sp.revision,
+        kdf_id: sp.kdf_id,
         salt: sp.salt,
         card_fpr: fpr,
         card_serial: sp.card_serial,

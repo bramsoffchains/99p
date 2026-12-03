@@ -59,6 +59,25 @@ int main(void) {
   CHECK(p99_mock_set_present("mock:0", 0) == P99_OK);
   CHECK(!p99_is_unlocked(s));
   p99_close(s);
-  puts("ffi smoke ok");
-  return 0;
-}
+
+  CHECK(p99_mock_enable(1, 0, 0) == P99_OK);
+  CHECK(p99_provision_with_bank_mode("mock:2", (const uint8_t *)pass, strlen(pass), NULL, 1, &s) == P99_OK);
+  CHECK(p99_capacity(s, &b) == P99_OK);
+  CHECK(strstr((char *)b.ptr, "\"mode\":\"single\"") != NULL);
+  p99_buf_free(b);
+  CHECK(p99_set_single_bank(s, 0) == P99_OK);
+  p99_close(s);
+  CHECK(p99_open("mock:2", &s) == P99_OK);
+  CHECK(p99_set_single_bank(s, 1) == P99_ERR_LOCKED);
+  CHECK(p99_unlock(s, (const uint8_t *)pass, strlen(pass)) == P99_OK);
+  CHECK(p99_capacity(s, &b) == P99_OK);
+  CHECK(strstr((char *)b.ptr, "\"mode\":\"ab\"") != NULL);
+  p99_buf_free(b);
+
+  const char *bitwarden = "{\"encrypted\":false,\"items\":["
+    "{\"type\":1,\"name\":\"Example\",\"login\":{\"password\":\"synthetic\","
+    "\"uris\":[{\"uri\":\"https://example.com/\"}]}},{\"type\":2}]}";
+  CHECK(p99_import_bitwarden(s, (const uint8_t *)bitwarden, strlen(bitwarden), NULL, 0, &b) == P99_OK);
+  CHECK(strstr((char *)b.ptr, "\"imported\":1") != NULL);
+  CHECK(strstr((char *)b.ptr, "\"line\":2") != NULL);
+  p99_buf_free(b);
