@@ -590,9 +590,12 @@ Extension to app:
 - `{"type":"cancel","req_id":"r1"}` when the extension gives up (3 min timeout).
 - `{"type":"hello","ext_version":"1.0.0"}` → `{"type":"hello","app_version":"…","locked":true}`
 - `{"type":"fill_request","req_id":"r1","mode":"login"|"signup"|"totp"|"identity","host":"github.com","origin":"https://github.com","username":"optional","favicon_png":"base64, optional"}`
-  - `host` and `origin` are taken by the **service worker** from
-    `sender.tab.url` / `sender.origin`, never from page script. The app
-    normalises the host again and displays it.
+  - The service worker derives the destination from Chrome's content-script
+    sender URL and document ID, or the tab URL for toolbar and shortcut
+    requests. The app requires a canonical HTTPS origin on the default port
+    and displays the whole origin. Browser logins and TOTP use only exact
+    hostnames explicitly saved on the entry. Add another hostname to the
+    entry to authorise that site, including a `www.` alias.
   - App reply: `{"type":"fill","req_id":"r1","host":"github.com","username":"…","password":"…","totp":"123456"}`,
     `{"type":"cancel","req_id":"r1"}` or `{"type":"error","req_id":"r1","code":"locked"}`.
   - For `signup`, the app shows Create Login with the generator; "Fill & Save"
@@ -648,17 +651,18 @@ Extension to app:
   `login` fill.
 - The bridge answers `{"type":"error","code":"app_unavailable"|"app_untrusted"}`
   (no `req_id`) if it cannot reach or trust the app.
-- The extension fills only into the top frame, and only if its origin still
-  matches `origin` after the panel closes (cross-origin iframes are not
-  filled in v1), then
-  drops its references. It never stores credentials and has no popup.
+- The extension pins each request to the top-frame Chrome document ID
+  and the original form and fields. If the document, URL, fields or submission
+  destination change, or the form targets a different origin, the fill
+  stops. This applies to password previews too. The extension drops its
+  references after each request and never stores credentials.
   Permissions: `nativeMessaging`, `activeTab`, `scripting`, `storage`
   (settings only), `commands` and `favicon` (the 32×32 icon comes from
   Chrome's local favicon cache, never from the network). Chrome commands cannot
   bind `\`, so the command defaults to Cmd+Shift+L; Cmd+\ works inside pages
   through the content script. The inline field icon, the fill and "generate a
   password" offers, and the toolbar dot need a content script and the tab URL
-  on every site, so the extension asks for `<all_urls>` at install. The
+  on HTTPS sites, so the extension asks for `https://*/*` at install. The
   content script never receives credentials; clicking it asks the service
   worker to start a normal fill.
 
@@ -744,8 +748,8 @@ recipient = type u8 (1 YubiKey, 2 recovery key) | id[8] | eph_pub[33] | wrap_non
    PIN. That gives it future ECDH (with a touch), but not `P`, since the PIN
    is one-way from `P` and `P` is never sent to the card.
 7. Phishing: the host shown in the panel comes from the browser's tab URL
-   through the service worker, and entries match only exact hosts or parent
-   domains (§6.6).
+   through the service worker. Autofill is limited to the entry’s explicitly
+   saved HTTPS hosts and the original document and form (§12.2).
 8. Clipboard: copies are marked `org.nspasteboard.ConcealedType` and
    `TransientType`, and cleared after `clipboard_clear_secs` if `changeCount`
    has not changed.

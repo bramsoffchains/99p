@@ -37,7 +37,7 @@ async function main() {
   fs.cpSync(path.join(ROOT, "extension"), ext, { recursive: true, filter: f => !/\/(e2e|test)$/.test(f) });
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "extension/manifest.json")));
   manifest.key = fs.readFileSync(path.join(__dirname, "test-key.txt"), "utf8").trim();
-  manifest.host_permissions = ["http://127.0.0.1/*"];
+  manifest.host_permissions = ["https://example.com/*"];
   fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify(manifest));
 
   // Native messaging host manifest; on Linux Chromium reads it from the profile.
@@ -81,13 +81,18 @@ async function main() {
   // Real pages have more than the form (a lone `body > form` reads as a page wrapper).
   const web = http.createServer((q, r) => r.end(`<!doctype html><body><header><a href="/">Example</a></header><main>${PAGES[q.url] || ""}</main><footer>Example Inc.</footer></body>`));
   await new Promise(r => web.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${web.address().port}`;
+  const local = `http://127.0.0.1:${web.address().port}`;
+  const base = "https://example.com";
 
   const ctx = await chromium.launchPersistentContext(profile, {
     headless: true, channel: "chromium",
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
   });
   try {
+    await ctx.route("https://example.com/**", async route => {
+      const url = new URL(route.request().url());
+      await route.fulfill({ response: await ctx.request.get(local + url.pathname) });
+    });
     let [sw] = ctx.serviceWorkers();
     if (!sw) sw = await ctx.waitForEvent("serviceworker");
     assert.ok(sw.url().startsWith(`chrome-extension://${EXT_ID}/`), sw.url());
@@ -214,7 +219,7 @@ async function main() {
     const matches = app.seen.filter(m => m.type === "has_match");
     assert.ok(matches.length > 0, "no has_match query");
     for (const m of matches) assert.deepStrictEqual(Object.keys(m).sort(), ["host", "req_id", "type", "v"]);
-    assert.ok(matches.every(m => m.host === "127.0.0.1"));
+    assert.ok(matches.every(m => m.host === "example.com"));
 
     const reqs = app.seen.filter(m => m.type === "fill_request");
     assert.deepStrictEqual(reqs.map(m => m.mode), ["login", "signup", "totp", "identity", "login", "login", "signup", "login", "signup", "login", "identity", "signup", "login"]);
@@ -226,7 +231,7 @@ async function main() {
     assert.strictEqual(reqs[11].password, "Gen-from-app-1");
     assert.ok(reqs.every((m, i) => [6, 8, 11].includes(i) || m.password === undefined), "password sent outside Save new login / Generate");
     for (const m of reqs) {
-      assert.strictEqual(m.host, "127.0.0.1");
+      assert.strictEqual(m.host, "example.com");
       assert.strictEqual(m.origin, base);
     }
     const bh = app.seen.find(m => m.type === "bridge_hello");

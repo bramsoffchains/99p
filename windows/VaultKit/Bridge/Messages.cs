@@ -35,9 +35,11 @@ public sealed record FillRequest
         var rawHost = Msg.Str(m, "host");
         var origin = Msg.Str(m, "origin");
         if (mode is null || rawHost is null || origin is null) return null;
-        if (!Uri.TryCreate(origin, UriKind.Absolute, out var url) || (url.Scheme != "https" && url.Scheme != "http")) return null;
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var url) || url.Scheme != "https" ||
+            !url.IsDefaultPort || url.UserInfo.Length != 0 || url.Host.EndsWith('.')) return null;
         var host = Normalise(rawHost);
-        if (host.Length == 0 || host != Normalise(url.Host)) return null;
+        var urlHost = url.HostNameType == UriHostNameType.IPv6 ? url.Host : url.IdnHost;
+        if (host.Length == 0 || rawHost != host || origin != $"https://{host}" || host != urlHost.ToLowerInvariant()) return null;
 
         var username = Msg.Str(m, "username");
         var password = mode == Kind.Signup ? Msg.Str(m, "password") : null;

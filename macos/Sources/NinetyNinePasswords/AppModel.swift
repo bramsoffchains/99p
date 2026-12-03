@@ -241,7 +241,7 @@ final class AppModel: ObservableObject {
             }
             entries = list
             // Identities fit any site, so an identity fill lists them all.
-            fillMatches = fill?.mode == .identity ? list.filter { $0.kind == EntryKind.identity } : matches
+            fillMatches = fill.map { request in (request.mode == .identity ? list : matches).filter { allowsFill($0, request) } } ?? []
             capacity = cap
             let hosts = Set(list.compactMap(\.hosts.first))
             let loaded: [String: Data] = try await vault.run {
@@ -291,7 +291,7 @@ final class AppModel: ObservableObject {
     func matchingLogins(_ host: String) async -> [EntryInfo] {
         guard screen == .unlocked, let s = session else { return [] }
         let found = (try? await vault.run { try s.entries(host: host) }) ?? []
-        return found.filter { $0.kind == EntryKind.login }
+        return found.filter { $0.kind == EntryKind.login && $0.hosts.contains(host) }
     }
 
     /// For identity fields in the extension's dropdown: every identity.
@@ -317,9 +317,15 @@ final class AppModel: ObservableObject {
         if case .edit = route { route = .list }
     }
 
+    private func allowsFill(_ entry: EntryInfo, _ request: FillRequest) -> Bool {
+        if request.mode == .identity { return entry.kind == EntryKind.identity }
+        return entry.kind == EntryKind.login && entry.hosts.contains(request.host)
+            && (request.mode != .totp || entry.has_totp)
+    }
+
     /// Sends the chosen entry's credentials to the page and closes the panel.
     func completeFill(_ e: EntryInfo) {
-        guard let req = fill, let reply = fillReply else { return }
+        guard let req = fill, let reply = fillReply, allowsFill(e, req) else { return }
         fill = nil
         fillReply = nil
         Task {
@@ -353,7 +359,7 @@ final class AppModel: ObservableObject {
     var filtered: [EntryInfo] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return entries }
-        return entries.filter { e in
+        return (fill == nil ? entries : fillMatches).filter { e in
             e.name.lowercased().contains(q) || e.hosts.contains { $0.contains(q) }
                 || (e.username?.lowercased().contains(q) ?? false)
         }
@@ -415,7 +421,9 @@ final class AppModel: ObservableObject {
                 fill = nil
                 fillReply = nil
                 hidePanel()
-            } else if draft.id == nil, let reply = fillReply, fill?.mode != .totp, fill?.mode != .identity {
+            } else if draft.id == nil, let reply = fillReply, let request = fill,
+                      (request.mode == .login || request.mode == .signup),
+                      draft.kind == EntryKind.login, draft.hosts.contains(request.host) {
                 let value = { (k: Int) in draft.fields.first { $0.kind == k }?.value }
                 reply(.fill(username: value(FieldKind.username), password: value(FieldKind.password), totp: nil))
                 fill = nil
