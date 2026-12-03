@@ -19,7 +19,6 @@ if (!globalThis.__p99) {
     } else {
       // Use the native setter so frameworks (React etc.) notice the change.
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      el.focus();
       Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
     }
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -45,19 +44,46 @@ if (!globalThis.__p99) {
   // A visible password field the engine did not type still gets a login fill.
   const bare = el => ({ form: el.form, type: "login", fields: [{ el, type: "password" }],
     plan: { mode: "login", passwords: [0], otp: null, username: null, hiddenUsername: null, identity: [] } });
-  const looseForm = el => (el instanceof HTMLInputElement && el.type === "password" && visible(el) ? bare(el) : null);
+  const usernameField = el => ["text", "email"].includes(el.type) && (
+    (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("username") ||
+    [el.name, el.id, el.placeholder, labelOf(el)].some(s => /^user[ _-]?name$/i.test((s || "").trim()))
+  );
+  const looseForm = el => {
+    if (!(el instanceof HTMLInputElement) || !visible(el)) return null;
+    if (el.type === "password") return bare(el);
+    if (!usernameField(el)) return null;
+    const fields = [{ el, type: "username" }];
+    return { form: el.form, type: "noop", fields, plan: P99.plan({ type: "noop", fields }) };
+  };
+  const targetOf = el => {
+    const detected = formOf(el);
+    if (detected?.plan.mode && !(detected.plan.mode === "identity" && usernameField(el))) return detected;
+    return looseForm(el) || detected;
+  };
 
   // The form to fill: the one holding the focused field, else the first
   // login, signup, change or code form, else an identity form.
-  let target = null;
+  const targets = new Map();
+  let selection;
+  const formDestination = form => {
+    if (!form) return "";
+    const actions = [form.action, ...Array.from(form.elements)
+      .filter(el => el.hasAttribute("formaction")).map(el => el.formAction)];
+    return actions.every(action => {
+      try { return new URL(action, location.href).origin === location.origin; }
+      catch { return false; }
+    }) ? JSON.stringify([form.method, actions]) : null;
+  };
   const pick = () => {
     const el = document.activeElement;
-    const own = formOf(el) || looseForm(el);
+    const own = targetOf(el);
     if (own && own.plan.mode) return own;
     const forms = detect();
     const pw = [...document.querySelectorAll("input[type=password]")].find(visible);
-    return forms.find(f => ["login", "signup", "change", "totp"].includes(f.plan.mode)) ||
-      forms.find(f => f.plan.mode === "identity") || (pw && bare(pw)) || null;
+    return forms.find(f => ["login", "signup", "change", "totp", "username"].includes(f.plan.mode)) ||
+      (pw && bare(pw)) ||
+      [...document.querySelectorAll("input")].filter(usernameField).map(looseForm).find(Boolean) ||
+      forms.find(f => f.plan.mode === "identity") || null;
   };
   const els = (f, list) => list.map(i => f.fields[i].el);
 
@@ -81,21 +107,40 @@ if (!globalThis.__p99) {
     // What the field is for: { mode, hasPassword, role: "username"|"password"|"otp"|"identity"|null }.
     // A change-password form reads as a login (fill the current password).
     roleOf(el) {
-      const f = formOf(el) || looseForm(el);
+      const f = targetOf(el);
       if (!f) return { mode: null, hasPassword: false, role: null };
       const p = f.plan;
       const i = f.fields.findIndex(x => x.el === el);
       // An email field fills from an identity, except the username of a login.
-      const email = i >= 0 && f.fields[i].type === "email" && p.mode !== "login" && p.mode !== "change";
+      const email = i >= 0 && f.fields[i].type === "email" && !["login", "change", "username"].includes(p.mode);
       const role = email ? "identity" : i === p.username ? "username" : p.passwords.includes(i) ? "password" :
         i === p.otp ? "otp" : p.identity.some(x => x.i === i) ? "identity" : null;
       return { mode: p.mode === "change" ? "login" : p.mode, hasPassword: p.passwords.length > 0, role };
     },
     // force: "signup" (generate), "save" (save what was typed, password
     // included) or "identity" (fill an identity).
-    probe(force) {
-      target = pick();
-      const p = target ? target.plan : null;
+    select(id, field) {
+      selection = { id, field, owner: field.form, type: field.type, url: location.href };
+    },
+    probe(id, origin, force, selected) {
+      if (location.origin !== origin || document.prerendering) return null;
+      let target;
+      if (selected) {
+        if (selection?.id !== id) return null;
+        const { field, owner, type, url } = selection;
+        selection = null;
+        if (!field.isConnected || field.form !== owner || field.type !== type || location.href !== url) return null;
+        target = targetOf(field);
+      } else {
+        target = pick();
+      }
+      if (!target?.plan.mode) return null;
+      const destination = formDestination(target.form);
+      if (destination === null) return null;
+      const fields = [...new Set([...target.fields.map(f => f.el), ...identityTargets(target).map(f => f.el)])]
+        .map(el => ({ el, owner: el.form, type: el.type }));
+      targets.set(id, { target, destination, fields, url: location.href });
+      const p = target.plan;
       const userEl = p && (p.username !== null ? target.fields[p.username].el : p.hiddenUsername !== null ? target.fields[p.hiddenUsername].el : null);
       const username = userEl && userEl.value ? userEl.value : null;
       if (force === "save") {
@@ -104,28 +149,35 @@ if (!globalThis.__p99) {
       }
       if (force === "signup" && p && p.passwords.length && p.mode !== "change") return { mode: "signup", username };
       if (force === "identity" && p && p.identity.length) return { mode: "identity", username: null };
-      const mode = !p || !p.mode || p.mode === "change" ? "login" : p.mode;
+      const mode = p.mode === "login" && userEl && visible(userEl) && !els(target, p.passwords).some(visible) && p.otp === null
+        ? "username" : p.mode === "change" ? "login" : p.mode;
       return { mode, username: mode === "identity" ? null : username };
     },
-    // creds: { username, password, totp, identity, signup }. Fills only if we are still on `origin`.
-    fill(creds, origin) {
-      if (location.origin !== origin) return false;
-      const f = target && target.fields.every(x => x.el.isConnected) ? target : pick();
-      target = null;
-      if (!f) return true;
+    cancel(id) { targets.delete(id); },
+    fill(id, origin, creds, final) {
+      const bound = targets.get(id);
+      if (final) targets.delete(id);
+      if (!bound || location.origin !== origin || location.href !== bound.url || document.prerendering) return false;
+      const { target: f, destination, fields } = bound;
+      const valid = () => location.href === bound.url && (!f.form || f.form.isConnected) && formDestination(f.form) === destination &&
+        fields.every(({ el, owner, type }) => el.isConnected && el.form === owner && el.type === type);
+      if (!valid()) return false;
+      const write = (el, value) => {
+        if (valid() && fields.some(field => field.el === el) && visible(el)) setAny(el, value);
+      };
       const p = f.plan;
       if (creds.identity) {
         for (const { el, key } of identityTargets(f)) {
           const v = P99.identityValue(creds.identity, key);
-          if (v && !el.value) setAny(el, v);
+          if (v && !el.value) write(el, v);
         }
         return true;
       }
-      if (creds.username && p.username !== null && !f.fields[p.username].el.value) setAny(f.fields[p.username].el, creds.username);
+      if (creds.username && p.username !== null && !f.fields[p.username].el.value) write(f.fields[p.username].el, creds.username);
       // A signup fills every password field of the form (password and confirmation).
       const all = f.fields.map((x, i) => i).filter(i => ["password", "new-password"].includes(f.fields[i].type));
-      if (creds.password) for (const el of els(f, creds.signup ? all : p.passwords)) setAny(el, creds.password);
-      if (creds.totp && p.otp !== null) setAny(f.fields[p.otp].el, creds.totp);
+      if (creds.password) for (const el of els(f, creds.signup ? all : p.passwords)) write(el, creds.password);
+      if (creds.totp && p.otp !== null) write(f.fields[p.otp].el, creds.totp);
       return true;
     },
   };

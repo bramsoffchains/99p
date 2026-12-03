@@ -45,6 +45,17 @@ public static class Ui
 
     public static TextBlock Small(string s, Brush? color = null) => Text(s, 12, color: color ?? Muted);
 
+    public static ComboBox StorageModePicker()
+    {
+        var picker = new ComboBox { ItemsSource = new[] { "A/B", "Single bank" }, SelectedIndex = 0 };
+        System.Windows.Automation.AutomationProperties.SetName(picker, "Storage mode");
+        return picker;
+    }
+
+    public static string StorageModeDetail(bool singleBank) => singleBank
+        ? "Up to 47 KiB. An interrupted save can make the vault unreadable. Keep an encrypted backup."
+        : "Up to 23 KiB. Saves alternate between banks so an interrupted save can be recovered.";
+
     public static StackPanel Stack(double gap, params UIElement[] children)
     {
         var p = new StackPanel();

@@ -9,10 +9,16 @@ const P99 = (() => {
   function siteFromUrl(url) {
     let u;
     try { u = new URL(url); } catch { return null; }
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    if (u.protocol !== "https:" || u.port === "0" || u.username || u.password || u.hostname.endsWith(".")) return null;
+    const host = u.hostname.toLowerCase();
     if (!host) return null;
     return { host, origin: u.origin };
+  }
+
+  // Legacy apps omit the origin in replies. That is safe only on port 443.
+  function sameOrigin(reply, site) {
+    return reply.origin === site.origin ||
+      (reply.origin === undefined && site.origin === `https://${site.host}`);
   }
 
   // What to do with one form found by Proton's detection (vendor/autofill.js).
@@ -39,12 +45,15 @@ const P99 = (() => {
       else if (otp.length) mode = "totp";
       else if (identity.length >= 2 || (identity.length === 1 && identity[0].key === "email")) mode = "identity";
     }
+    if ((mode === "login" || mode === null) && !current.length && !fresh.length && !otp.length &&
+        users.some(i => form.fields[i].type === "username")) mode = "username";
     const pws = mode === "signup" ? [...current, ...fresh].sort((a, b) => a - b)
       : mode === "login" ? [...current, ...fresh].slice(0, 1) : mode === "change" ? current.slice(0, 1) : [];
     // The username is the last one before the password (login), else the first.
     const before = users.filter(i => !pws.length || i < pws[0]);
     let user = null;
     if (mode === "signup") user = users.length ? users[0] : null;
+    else if (mode === "username") user = users.find(i => form.fields[i].type === "username") ?? null;
     else if (mode === "login" || mode === "change") user = before.length ? before[before.length - 1] : users.length ? users[0] : null;
     return {
       mode, passwords: pws, otp: otp.length ? otp[0] : null,
@@ -133,29 +142,29 @@ const P99 = (() => {
 
   // Create Login's password changed before "Fill & Save": the new password,
   // only for this request and host.
-  function acceptPreview(msg, reqId, host) {
-    const ok = msg && msg.v === 1 && msg.type === "fill_preview" && msg.req_id === reqId && msg.host === host &&
+  function acceptPreview(msg, reqId, site) {
+    const ok = msg && msg.v === 1 && msg.type === "fill_preview" && msg.req_id === reqId && msg.host === site.host && sameOrigin(msg, site) &&
       typeof msg.password === "string" && msg.password && msg.password.length <= 1024;
     return ok ? msg.password : null;
   }
 
   // A reply is only used if it answers this request for this host.
-  function acceptFill(reply, reqId, host) {
-    return !!reply && reply.v === 1 && reply.type === "fill" && reply.req_id === reqId && reply.host === host;
+  function acceptFill(reply, reqId, site) {
+    return !!reply && reply.v === 1 && reply.type === "fill" && reply.req_id === reqId && reply.host === site.host && sameOrigin(reply, site);
   }
 
   // "Does the vault have a login for this host?" Reveals nothing else, and
   // the app answers false while locked.
-  function hasMatchRequest(reqId, host) {
-    return { v: 1, type: "has_match", req_id: reqId, host };
+  function hasMatchRequest(reqId, site) {
+    return { v: 1, type: "has_match", req_id: reqId, host: site.host, origin: site.origin };
   }
 
   const isEntryId = id => typeof id === "string" && /^[0-9]{1,20}$/.test(id);
   const MAX_LOGINS = 20;
 
   // logins: names and usernames only (no secrets), for the field dropdown.
-  function acceptHasMatch(reply, reqId) {
-    if (!reply || reply.v !== 1 || reply.type !== "has_match" || reply.req_id !== reqId) {
+  function acceptHasMatch(reply, reqId, site) {
+    if (!reply || reply.v !== 1 || reply.type !== "has_match" || reply.req_id !== reqId || !sameOrigin(reply, site)) {
       return { match: false, locked: false, ok: false, logins: [], identities: [] };
     }
     const str = (v, n) => typeof v === "string" && v ? v.slice(0, n) : null;

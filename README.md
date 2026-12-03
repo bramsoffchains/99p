@@ -49,7 +49,12 @@ everything else it already does for you. So 99passwords puts the vault there.
 - A Chrome extension (Edge works too on Windows) that fills logins on the
   right site, through the app.
 - Clone your vault to a second YubiKey, or export an encrypted backup file.
-- CSV/JSON import and export, to move in from another password manager or out.
+- CSV/JSON import and export, including plain or password-protected Bitwarden login JSON.
+- Choose A/B or single-bank storage during setup or under **Settings → Vault
+  storage**. A/B is the default and can recover from interrupted saves.
+  Single bank increases the ciphertext limit from 23 KiB to 47 KiB, subject
+  to available space on the key. Save an encrypted backup before changing
+  modes.
 
 ## How it works
 
@@ -134,7 +139,10 @@ fine without it.
 That's it: the app connects Chrome to your vault by itself every time it
 starts, so there is nothing else to set up. Keep the app running, unlock it,
 and on a login page click the 99passwords icon in the field (or press
-Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill.
+Cmd+Shift+L, Ctrl+Shift+L on Windows) to fill. Save an exact hostname
+for standard HTTPS. For a non-default port, save the full HTTPS origin,
+for example `https://example.com:8443`. Update every app that writes the vault
+before using custom-port Websites.
 
 More details: [`macos/README.md`](macos/README.md) and
 [`windows/README.md`](windows/README.md) for the apps and

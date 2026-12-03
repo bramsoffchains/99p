@@ -68,7 +68,7 @@ fn ct_len(base: &Vault, entries: &[Entry]) -> (usize, usize, usize) {
     let mut v = base.clone();
     v.entries = entries.to_vec();
     let body = codec::encode_vault(&v);
-    let pt = payload::pack(&body, true);
+    let pt = payload::pack(&body, true).unwrap();
     (
         body.len(),
         u32::from_le_bytes(pt[4..8].try_into().unwrap()) as usize,

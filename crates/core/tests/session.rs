@@ -209,9 +209,7 @@ fn capacity_limit_and_rollback() {
 #[test]
 fn single_bank_mode_holds_more() {
     let mut s = provision(MockYubiKey::new(1010));
-    let mut settings = s.vault().unwrap().settings.clone();
-    settings.single_bank = true;
-    s.update_settings(settings).unwrap();
+    s.set_single_bank(true).unwrap();
     assert_eq!(s.capacity().unwrap().capacity, 48_128);
     for _ in 0..40 {
         let mut e = Entry::new(EntryKind::Note, "blob").unwrap();
@@ -223,8 +221,54 @@ fn single_bank_mode_holds_more() {
     }
     assert!(s.capacity().unwrap().used > 23_552);
     let before = snapshot(&s);
-    let s = unlock(s.into_card());
+    let objects = s.card().objects.clone();
+    let capacity = s.capacity().unwrap();
+    assert!(matches!(s.set_single_bank(false), Err(Error::Capacity { .. })));
+    assert_eq!(s.capacity().unwrap(), capacity);
+    assert_eq!(s.card().objects, objects);
     assert_eq!(snapshot(&s), before);
+    let s = unlock(s.into_card());
+    assert_eq!(s.capacity().unwrap(), capacity);
+    assert_eq!(snapshot(&s), before);
+}
+
+#[test]
+fn provision_single_bank_and_change_modes() {
+    let mut s = Session::provision_with_bank_mode(MockYubiKey::new(1019), PASS, &opts(), true).unwrap();
+    assert!(s.capacity().unwrap().single_bank);
+    let id = s.upsert(login("Example", "example.com", "alice")).unwrap();
+    let before = snapshot(&s);
+    let mut s = unlock(s.into_card());
+    let original = s.capacity().unwrap();
+    assert!(original.single_bank);
+    s.set_single_bank(true).unwrap();
+    assert_eq!(s.capacity().unwrap(), original);
+
+    s.set_single_bank(false).unwrap();
+    let mut s = unlock(s.into_card());
+    assert!(!s.capacity().unwrap().single_bank);
+    assert_eq!(snapshot(&s), before);
+
+    s.set_single_bank(true).unwrap();
+    let mut s = unlock(s.into_card());
+    assert!(s.capacity().unwrap().single_bank);
+    assert_eq!(snapshot(&s), before);
+    s.delete(id).unwrap();
+    assert!(unlock(s.into_card()).entry(id).unwrap().is_none());
+}
+
+#[test]
+fn single_bank_accepts_eight_hundred_password_only_logins() {
+    let mut s = Session::provision_with_bank_mode(MockYubiKey::new(1022), PASS, &opts(), true).unwrap();
+    let logins = (0..800)
+        .map(|i| login(&format!("Example {i}"), &format!("site{i}.example.com"), "alice"))
+        .collect();
+    s.upsert_many(logins).unwrap();
+    let cap = s.capacity().unwrap();
+    assert!(cap.used > 23_552 && cap.used <= cap.capacity);
+    let s = unlock(s.into_card());
+    assert_eq!(s.entries().unwrap().count(), 800);
+    assert!(s.capacity().unwrap().single_bank);
 }
 
 #[test]
@@ -377,4 +421,20 @@ fn clone_diverge_merge() {
     assert_eq!(a.sync_with(&mut b_card).unwrap(), Relation::WeAreStale);
     let b = unlock(b_card);
     assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn stale_session_leaves_the_committed_bank_untouched() {
+    let mut first = provision(MockYubiKey::new(1091));
+    let mut second = unlock(first.card().clone());
+    let committed_id = second.upsert(login("Work", "example.com", "alice")).unwrap();
+    *first.card_mut() = second.into_card();
+    let committed_objects = first.card().objects.clone();
+
+    let result = first.upsert(login("Home", "example.com", "bob"));
+    assert!(matches!(result, Err(Error::Invalid(message)) if message.contains("vault changed")));
+    assert_eq!(first.card().objects, committed_objects);
+    let reopened = unlock(first.into_card());
+    assert_eq!(reopened.entries().unwrap().count(), 1);
+    assert!(reopened.entry(committed_id).unwrap().is_some());
 }
